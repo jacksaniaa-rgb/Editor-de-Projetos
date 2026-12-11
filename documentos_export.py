@@ -1,0 +1,1582 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+documentos_export.py — Geração de Orçamento (.pdf / .xlsx) e Contrato (.pdf / .docx),
+valor por extenso em PT-BR, banner configurável da empresa e cópia local + Google Drive.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import io
+import json
+import os
+import re
+from typing import Any
+
+import openpyxl
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
+from openpyxl.drawing.image import Image as XLImage
+from openpyxl.styles import Alignment, Border, Font as XLFont, PatternFill, Side
+from PIL import Image, ImageDraw, ImageFont
+import pymupdf
+import docx
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+from docx.shared import Cm, Pt, RGBColor
+
+
+# =============================================================================
+# Config & Utilidades
+# =============================================================================
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "empresa": {
+        "nomeFantasia": "",
+        "razaoSocial": "",
+        "cnpj": "",
+        "endereco": "",
+        "bairro": "",
+        "cidade": "",
+        "uf": "",
+        "cidadeEstadoBanner": "",
+        "telefone": "",
+        "logoPadrao": "logo_empresa.png",
+    },
+    "conta": {
+        "banco": "",
+        "agencia": "",
+        "conta": "",
+        "razaoSocial": "",
+        "cnpj": "",
+        "pix": "",
+    },
+    "drive": {
+        "pastaBase": "",
+        "copiarAutomaticamente": True,
+        "subpastaAno": True,
+    },
+    "numeracao": {
+        "ultimoPedido": 0,
+    },
+    "orcamentoPadrao": {
+        "validadeDias": 7,
+        "obsItens": [],
+    },
+    "contratoPadrao": {
+        "localAssinatura": "",
+        "clausulas": [],
+    },
+}
+
+
+def carregar_config(app_dir: str) -> dict[str, Any]:
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg_path = os.path.join(app_dir, "config.json")
+    if os.path.exists(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                for sec, val in loaded.items():
+                    if isinstance(val, dict) and isinstance(cfg.get(sec), dict):
+                        cfg[sec].update(val)
+                    else:
+                        cfg[sec] = val
+        except Exception:
+            pass
+    return cfg
+
+
+def salvar_config(app_dir: str, nova_cfg: dict[str, Any]) -> dict[str, Any]:
+    cfg = carregar_config(app_dir)
+    if isinstance(nova_cfg, dict):
+        for sec, val in nova_cfg.items():
+            if isinstance(val, dict) and isinstance(cfg.get(sec), dict):
+                cfg[sec].update(val)
+            else:
+                cfg[sec] = val
+    cfg_path = os.path.join(app_dir, "config.json")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg
+
+
+def proximo_pedido(app_dir: str) -> int:
+    cfg = carregar_config(app_dir)
+    atual = int(cfg.get("numeracao", {}).get("ultimoPedido", 0) or 0) + 1
+    cfg.setdefault("numeracao", {})["ultimoPedido"] = atual
+    salvar_config(app_dir, cfg)
+    return atual
+
+
+# =============================================================================
+# Moeda e Valor por Extenso (PT-BR)
+# =============================================================================
+
+_UNIDADES = [
+    "", "UM", "DOIS", "TRÊS", "QUATRO", "CINCO", "SEIS", "SETE", "OITO", "NOVE",
+    "DEZ", "ONZE", "DOZE", "TREZE", "QUATORZE", "QUINZE", "DEZESSEIS", "DEZESSETE",
+    "DEZOITO", "DEZENOVE",
+]
+_DEZENAS = [
+    "", "", "VINTE", "TRINTA", "QUARENTA", "CINQUENTA",
+    "SESSENTA", "SETENTA", "OITENTA", "NOVENTA",
+]
+_CENTENAS = [
+    "", "CENTO", "DUZENTOS", "TREZENTOS", "QUATROCENTOS", "QUINHENTOS",
+    "SEISCENTOS", "SETECENTOS", "OITOCENTOS", "NOVECENTOS",
+]
+
+
+def _centena_extenso(n: int) -> str:
+    n = int(n) % 1000
+    if n == 0:
+        return ""
+    if n == 100:
+        return "CEM"
+    partes = []
+    c = n // 100
+    r = n % 100
+    if c > 0:
+        partes.append(_CENTENAS[c])
+    if r > 0:
+        if r < 20:
+            partes.append(_UNIDADES[r])
+        else:
+            d = r // 10
+            u = r % 10
+            partes.append(_DEZENAS[d])
+            if u > 0:
+                partes.append(_UNIDADES[u])
+    return " E ".join(partes)
+
+
+def _inteiro_extenso(n: int) -> str:
+    if n == 0:
+        return "ZERO"
+    escalas = [
+        ("", ""),
+        ("MIL", "MIL"),
+        ("MILHÃO", "MILHÕES"),
+        ("BILHÃO", "BILHÕES"),
+    ]
+    grupos = []
+    temp = n
+    idx = 0
+    while temp > 0:
+        g = temp % 1000
+        grupos.append((idx, g))
+        temp //= 1000
+        idx += 1
+
+    # Remove grupos zerados mantendo os significativos
+    nao_zero = [(i, g) for i, g in grupos if g > 0]
+    nao_zero.reverse()
+
+    partes: list[str] = []
+    for pos, (escala_idx, g) in enumerate(nao_zero):
+        nome_sing, nome_plur = escalas[escala_idx] if escala_idx < len(escalas) else ("", "")
+        if escala_idx == 1 and g == 1:
+            txt = "MIL"
+        else:
+            base = _centena_extenso(g)
+            if escala_idx == 0:
+                txt = base
+            else:
+                suf = nome_sing if g == 1 else nome_plur
+                txt = f"{base} {suf}" if suf else base
+        partes.append((escala_idx, g, txt))
+
+    if not partes:
+        return "ZERO"
+
+    # Regra gramatical do "E" em PT-BR entre grupos:
+    # Junta com ", " exceto o último grupo (ou antes de centena < 100 ou múltipla de 100 com 2 grupos) usando " E "
+    if len(partes) == 1:
+        resultado = partes[0][2]
+    else:
+        res = partes[0][2]
+        for k in range(1, len(partes)):
+            esc_i, g_val, txt = partes[k]
+            eh_ultimo = (k == len(partes) - 1)
+            if eh_ultimo and (esc_i == 0 and (g_val < 100 or g_val % 100 == 0)):
+                res += " E " + txt
+            elif esc_i == 1 and len(partes) == 2 and partes[0][0] == 2:
+                # ex: 1 milhão e 500 mil
+                res += " E " + txt
+            else:
+                res += ", " + txt
+        resultado = res
+
+    # Se terminar em milhão/bilhão e não tiver grupo < 1_000_000 (ou seja, todos abaixo zerados)
+    maior_escala = nao_zero[0][0]
+    tem_abaixo_milhao = any(i < 2 and g > 0 for i, g in nao_zero)
+    if maior_escala >= 2 and not tem_abaixo_milhao:
+        resultado += " DE"
+    return resultado
+
+
+def valor_por_extenso_brl(valor: Any) -> str:
+    try:
+        v = float(valor or 0.0)
+    except Exception:
+        v = 0.0
+    if v < 0:
+        v = abs(v)
+    centavos_totais = int(round(v * 100))
+    reais = centavos_totais // 100
+    centavos = centavos_totais % 100
+
+    if centavos_totais == 0:
+        return "ZERO REAIS"
+
+    partes = []
+    if reais > 0:
+        txt_reais = _inteiro_extenso(reais)
+        moeda = "REAL" if reais == 1 else "REAIS"
+        partes.append(f"{txt_reais} {moeda}")
+    if centavos > 0:
+        txt_cent = _inteiro_extenso(centavos)
+        moeda_c = "CENTAVO" if centavos == 1 else "CENTAVOS"
+        partes.append(f"{txt_cent} {moeda_c}")
+    return " E ".join(partes)
+
+
+def formatar_brl(valor: Any) -> str:
+    try:
+        v = float(valor or 0.0)
+    except Exception:
+        v = 0.0
+    s = f"{v:,.2f}"
+    # 170,471.00 -> 170.471,00
+    s = s.replace(",", "_").replace(".", ",").replace("_", ".")
+    return f"R$ {s}"
+
+
+def normalizar_data_ddmmyyyy(data_str: str | None = None) -> str:
+    if not data_str or not str(data_str).strip():
+        return datetime.date.today().strftime("%d/%m/%Y")
+    s = re.sub(r"/+", "/", str(data_str).strip())
+    m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y < 100:
+            y += 2000
+        return f"{d:02d}/{mo:02d}/{y:04d}"
+    m_iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        return f"{d:02d}/{mo:02d}/{y:04d}"
+    return s
+
+
+def limpar_nome_arquivo(nome: str) -> str:
+    s = re.sub(r'[\\/:*?"<>|]+', "-", str(nome or "Cliente")).strip()
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    return s or "Cliente"
+
+
+def _caminho_unico(pasta: str, base_sem_ext: str, ext: str) -> str:
+    ext = ext if ext.startswith(".") else f".{ext}"
+    cand = os.path.join(pasta, f"{base_sem_ext}{ext}")
+    if not os.path.exists(cand):
+        return cand
+    n = 2
+    while True:
+        cand = os.path.join(pasta, f"{base_sem_ext} ({n}){ext}")
+        if not os.path.exists(cand):
+            return cand
+        n += 1
+
+
+def salvar_local_e_drive(
+    conteudo_bytes: bytes,
+    cliente: str,
+    tipo_doc: str,
+    ext: str,
+    data_str: str | None,
+    local_dir: str,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    data_norm = normalizar_data_ddmmyyyy(data_str)
+    data_arq = data_norm.replace("/", "-")
+    ano = data_norm.split("/")[-1] if "/" in data_norm else str(datetime.date.today().year)
+    cliente_limpo = limpar_nome_arquivo(cliente)
+    base_nome = f"{cliente_limpo} - {tipo_doc} - {data_arq}"
+
+    os.makedirs(local_dir, exist_ok=True)
+    local_path = _caminho_unico(local_dir, base_nome, ext)
+    with open(local_path, "wb") as f:
+        f.write(conteudo_bytes)
+
+    drive_cfg = config.get("drive", {}) or {}
+    pasta_base = (drive_cfg.get("pastaBase") or "").strip()
+    copiar_auto = bool(drive_cfg.get("copiarAutomaticamente", True))
+    subpasta_ano = bool(drive_cfg.get("subpastaAno", True))
+
+    drive_ok = False
+    drive_path = ""
+    drive_erro = ""
+
+    if not copiar_auto:
+        drive_erro = "Cópia automática para o Google Drive desativada nas Configurações."
+    elif not pasta_base:
+        drive_erro = "Pasta base do Google Drive não configurada em Configurações."
+    elif not os.path.isdir(pasta_base):
+        drive_erro = f"Pasta do Google Drive não encontrada: {pasta_base}"
+    else:
+        try:
+            sub_dir = os.path.join(pasta_base, ano, cliente_limpo) if subpasta_ano else os.path.join(pasta_base, cliente_limpo)
+            os.makedirs(sub_dir, exist_ok=True)
+            drive_path = _caminho_unico(sub_dir, base_nome, ext)
+            with open(drive_path, "wb") as f:
+                f.write(conteudo_bytes)
+            drive_ok = True
+        except Exception as e:
+            drive_erro = f"Falha ao copiar para o Drive: {e}"
+
+    return {
+        "localPath": local_path,
+        "localDir": local_dir,
+        "filename": os.path.basename(local_path),
+        "driveOk": drive_ok,
+        "drivePath": drive_path,
+        "driveDir": os.path.dirname(drive_path) if drive_path else "",
+        "driveErro": drive_erro,
+    }
+
+
+# =============================================================================
+# Banner Cabecalho Dinâmico (Logo + Dados da Empresa em config.json)
+# =============================================================================
+
+def _resolver_logo_path(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> str | None:
+    candidatos = []
+    proj_logo = (projeto.get("logo") or {}).get("src")
+    if proj_logo:
+        if os.path.isabs(proj_logo):
+            candidatos.append(proj_logo)
+        else:
+            candidatos.append(os.path.join(project_dir, proj_logo))
+    cfg_logo = (config.get("empresa") or {}).get("logoPadrao")
+    if cfg_logo:
+        if os.path.isabs(cfg_logo):
+            candidatos.append(cfg_logo)
+        else:
+            candidatos.append(os.path.join(app_dir, cfg_logo))
+            candidatos.append(os.path.join(project_dir, cfg_logo))
+    for p in candidatos:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    nomes = ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf"] if bold else ["arial.ttf", "calibri.ttf", "segoeui.ttf"]
+    for fn in nomes:
+        p = os.path.join(r"C:\Windows\Fonts", fn)
+        if os.path.isfile(p):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def gerar_banner_cabecalho_png(
+    projeto: dict[str, Any],
+    config: dict[str, Any],
+    project_dir: str,
+    app_dir: str,
+    prefixo_cnpj: bool = False,
+    largura: int = 2100,
+    altura: int = 360,
+) -> bytes:
+    bg_color = (84, 84, 84, 255)
+    gold_bar = (214, 168, 41, 255)
+    gold_line = (164, 132, 54, 255)
+
+    img = Image.new("RGBA", (largura, altura), bg_color)
+    draw = ImageDraw.Draw(img)
+
+    # Faixas diagonais douradas decorativas na direita (fiel ao padrão)
+    bar_h = max(12, int(altura * 0.045))
+    body_h = altura - bar_h
+    for x_start in range(int(largura * 0.72), largura + body_h, 30):
+        draw.line([(x_start, body_h), (x_start + body_h, 0)], fill=gold_line, width=3)
+
+    # Barra dourada inferior
+    draw.rectangle([(0, body_h), (largura, altura)], fill=gold_bar)
+
+    # Logo à esquerda
+    logo_path = _resolver_logo_path(projeto, config, project_dir, app_dir)
+    if logo_path:
+        try:
+            lg = Image.open(logo_path).convert("RGBA")
+            # Substitui fundo cinza escuro da logo (próximo ao #4D4D4D-#5A5A5A) para transparência suave
+            # preservando os traços finos em dourado/vermelho/branco
+            px = lg.load()
+            lw, lh = lg.size
+            for y in range(lh):
+                for x in range(lw):
+                    r, g, b, a = px[x, y]
+                    if a > 0 and abs(r - g) <= 8 and abs(g - b) <= 8 and 62 <= r <= 105:
+                        px[x, y] = (r, g, b, 0)
+            target_h = int(body_h * 0.90)
+            scale = target_h / max(1, lh)
+            nw = int(lw * scale)
+            nh = int(lh * scale)
+            max_w = int(largura * 0.44)
+            if nw > max_w:
+                scale = max_w / max(1, lw)
+                nw = int(lw * scale)
+                nh = int(lh * scale)
+            lg_res = lg.resize((nw, nh), Image.Resampling.LANCZOS)
+            lx = 55
+            ly = (body_h - nh) // 2
+            img.paste(lg_res, (lx, ly), lg_res)
+        except Exception:
+            pass
+
+    # Bloco de texto branco à direita (vindo exclusivamente do config.json)
+    emp = config.get("empresa", {}) or {}
+    cnpj = (emp.get("cnpj") or "").strip()
+    if prefixo_cnpj and cnpj and not cnpj.upper().startswith("CNPJ"):
+        linha_cnpj = f"CNPJ {cnpj}"
+    else:
+        linha_cnpj = cnpj
+
+    cidade_banner = (emp.get("cidadeEstadoBanner") or "").strip()
+    if not cidade_banner:
+        cid = (emp.get("cidade") or "").strip()
+        uf = (emp.get("uf") or "").strip()
+        cidade_banner = f"{cid}-{uf}" if cid and uf else (cid or uf)
+
+    linhas = [
+        linha_cnpj,
+        (emp.get("endereco") or "").strip(),
+        (emp.get("bairro") or "").strip(),
+        cidade_banner,
+        (emp.get("telefone") or "").strip(),
+    ]
+    linhas = [ln for ln in linhas if ln]
+
+    if not logo_path and emp.get("nomeFantasia"):
+        f_title = _load_pil_font(54, bold=True)
+        draw.text((70, body_h // 2 - 30), str(emp.get("nomeFantasia")), font=f_title, fill=(255, 255, 255, 255))
+
+    font_info = _load_pil_font(36, bold=True)
+    if linhas:
+        line_h = 46
+        total_th = len(linhas) * line_h
+        y_cur = max(20, (body_h - total_th) // 2)
+        x_center = int(largura * 0.72)
+        for ln in linhas:
+            bbox = draw.textbbox((0, 0), ln, font=font_info)
+            tw = bbox[2] - bbox[0]
+            # Sombra leve para legibilidade sobre listras diagonais
+            draw.text((x_center - tw // 2 + 2, y_cur + 2), ln, font=font_info, fill=(45, 45, 45, 200))
+            draw.text((x_center - tw // 2, y_cur), ln, font=font_info, fill=(255, 255, 255, 255))
+            y_cur += line_h
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+# =============================================================================
+# Helpers de Texto & Fontes PDF (PyMuPDF)
+# =============================================================================
+
+def _split_titulo_desc(item: dict[str, Any]) -> tuple[str, str]:
+    """Separa '<Ambiente> 100% MDF:' (negrito) e o restante da descrição."""
+    titulo = (item.get("titulo") or item.get("ambiente") or "Ambiente").strip()
+    desc = (item.get("descricao") or "").strip()
+    # Remove prefixo "OBS:" se veio direto da prancha
+    desc_clean = re.sub(r"^\s*OBS\s*:\s*", "", desc, flags=re.IGNORECASE).strip()
+
+    # Se a descrição já começa com "<titulo> 100% MDF:" ou "... 100% MDF:"
+    m = re.match(r"^([^:\n]{2,60}?100%\s*MDF\s*:)\s*(.*)$", desc_clean, flags=re.IGNORECASE | re.DOTALL)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+
+    # Caso título já contenha "100% MDF"
+    if re.search(r"100%\s*MDF", titulo, flags=re.IGNORECASE):
+        prefix = titulo if titulo.endswith(":") else f"{titulo}:"
+    else:
+        prefix = f"{titulo} 100% MDF:"
+
+    # Evita duplicar "<titulo>:" logo no começo de desc_clean
+    m2 = re.match(rf"^{re.escape(titulo)}\s*:?\s*(.*)$", desc_clean, flags=re.IGNORECASE | re.DOTALL)
+    if m2 and desc_clean.lower().startswith(titulo.lower()):
+        resto = m2.group(1).strip()
+        if resto.lower().startswith("100% mdf:"):
+            resto = resto[len("100% mdf:"):].strip()
+        desc_clean = resto
+    return prefix, desc_clean
+
+
+def _get_pdf_fonts() -> tuple[pymupdf.Font, pymupdf.Font, pymupdf.Font, pymupdf.Font]:
+    """Carrega Arial Regular/Bold/Italic/BoldItalic do Windows ou fallback padrão."""
+    cands = [
+        (r"C:\Windows\Fonts\arial.ttf", "arial-reg"),
+        (r"C:\Windows\Fonts\arialbd.ttf", "arial-bld"),
+        (r"C:\Windows\Fonts\ariali.ttf", "arial-ita"),
+        (r"C:\Windows\Fonts\arialbi.ttf", "arial-bi"),
+    ]
+    loaded = []
+    fallback = ["helv", "hebo", "heit", "hebi"]
+    for idx, (fp, _name) in enumerate(cands):
+        if os.path.isfile(fp):
+            loaded.append(pymupdf.Font(fontfile=fp))
+        else:
+            loaded.append(pymupdf.Font(fallback[idx]))
+    return loaded[0], loaded[1], loaded[2], loaded[3]
+
+
+def _wrap_tokens(tokens: list[tuple[str, pymupdf.Font, bool]], max_w: float, fontsize: float) -> list[list[tuple[str, pymupdf.Font]]]:
+    """Quebra lista de tokens (texto, font, eh_espaco) em linhas respeitando max_w."""
+    lines: list[list[tuple[str, pymupdf.Font]]] = [[]]
+    cur_w = 0.0
+
+    for text, font, _is_space in tokens:
+        if text == "\n":
+            lines.append([])
+            cur_w = 0.0
+            continue
+        w = font.text_length(text, fontsize=fontsize)
+        if cur_w == 0.0 and text.strip() == "":
+            continue
+        if cur_w + w <= max_w or cur_w == 0.0:
+            lines[-1].append((text, font))
+            cur_w += w
+        else:
+            # Inicia nova linha (pula espaço inicial)
+            lines.append([])
+            cur_w = 0.0
+            if text.strip() != "":
+                lines[-1].append((text, font))
+                cur_w = w
+    if len(lines) > 1 and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def _tokenize_plain(text: str, font: pymupdf.Font) -> list[tuple[str, pymupdf.Font, bool]]:
+    out: list[tuple[str, pymupdf.Font, bool]] = []
+    for para_i, para in enumerate(str(text or "").split("\n")):
+        if para_i > 0:
+            out.append(("\n", font, False))
+        parts = re.split(r"(\s+)", para)
+        for p in parts:
+            if not p:
+                continue
+            out.append((p, font, p.isspace()))
+    return out
+
+
+def _draw_wrapped_lines(
+    page: pymupdf.Page,
+    x: float,
+    y_top: float,
+    lines: list[list[tuple[str, pymupdf.Font]]],
+    fontsize: float,
+    line_height: float,
+    color=(0, 0, 0),
+    align: str = "left",
+    box_w: float = 0.0,
+) -> float:
+    y = y_top + fontsize
+    for ln in lines:
+        total_w = sum(f.text_length(t, fontsize=fontsize) for t, f in ln)
+        if align == "center":
+            cx = x + max(0.0, (box_w - total_w) / 2.0)
+        elif align == "right":
+            cx = x + max(0.0, box_w - total_w)
+        else:
+            cx = x
+        for t, f in ln:
+            if t:
+                tw = pymupdf.TextWriter(page.rect)
+                tw.append((cx, y), t, font=f, fontsize=fontsize)
+                tw.write_text(page, color=color)
+                cx += f.text_length(t, fontsize=fontsize)
+        y += line_height
+    return y_top + len(lines) * line_height
+
+
+# =============================================================================
+# ORÇAMENTO: .XLSX e .PDF
+# =============================================================================
+
+def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
+    orc = projeto.get("orcamento") or {}
+    cliente = (orc.get("cliente") or "").strip() or (projeto.get("pranchas", [{}])[0].get("cliente") if projeto.get("pranchas") else "") or ""
+    data_orc = normalizar_data_ddmmyyyy(orc.get("data"))
+    validade = int(orc.get("validadeDias") or config.get("orcamentoPadrao", {}).get("validadeDias", 7) or 7)
+    itens = orc.get("itens") or []
+    obs_itens = orc.get("obsItens")
+    if obs_itens is None:
+        obs_itens = config.get("orcamentoPadrao", {}).get("obsItens", [])
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Plan1"
+    ws.views.sheetView[0].showGridLines = True
+
+    ws.column_dimensions["A"].width = 45
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 16
+    ws.column_dimensions["D"].width = 22
+
+    gold_side = Side(style="thin", color="FFC000")
+    gold_border = Border(left=gold_side, right=gold_side, top=gold_side, bottom=gold_side)
+    dark_fill = PatternFill(start_color="545454", end_color="545454", fill_type="solid")
+
+    # Banner A1:D2
+    ws.row_dimensions[1].height = 54
+    ws.row_dimensions[2].height = 54
+    for r in (1, 2):
+        for c in range(1, 5):
+            ws.cell(r, c).fill = dark_fill
+
+    banner_bytes = gerar_banner_cabecalho_png(projeto, config, project_dir, app_dir, prefixo_cnpj=False)
+    xl_img = XLImage(io.BytesIO(banner_bytes))
+    xl_img.width = 685
+    xl_img.height = 138
+    ws.add_image(xl_img, "A1")
+
+    # Linha 3: Data | CLIENTE
+    ws.row_dimensions[3].height = 22
+    c_data = ws.cell(3, 1, data_orc)
+    c_data.font = XLFont(name="Calibri", size=11, bold=True, italic=True)
+    c_data.alignment = Alignment(horizontal="center", vertical="center")
+
+    ws.merge_cells("B3:D3")
+    c_cli = ws.cell(3, 2, f"CLIENTE: {cliente}")
+    c_cli.font = XLFont(name="Calibri", size=11, bold=True, italic=True)
+    c_cli.alignment = Alignment(horizontal="left", vertical="center")
+    for c in range(1, 5):
+        ws.cell(3, c).border = gold_border
+
+    # Linha 4: Cabeçalho tabela
+    ws.row_dimensions[4].height = 22
+    c_h1 = ws.cell(4, 1, "Ambientes")
+    c_h1.font = XLFont(name="Calibri", size=11, bold=True)
+    c_h1.alignment = Alignment(horizontal="center", vertical="center")
+    c_h4 = ws.cell(4, 4, "TOTAL")
+    c_h4.font = XLFont(name="Calibri", size=11, bold=True)
+    c_h4.alignment = Alignment(horizontal="center", vertical="center")
+    for c in range(1, 5):
+        ws.cell(4, c).border = gold_border
+
+    # Itens
+    font_reg = InlineFont(rFont="Calibri", sz=11, b=False)
+    font_bld = InlineFont(rFont="Calibri", sz=11, b=True)
+    start_row = 5
+    cur_row = start_row
+
+    for it in itens:
+        prefix, body = _split_titulo_desc(it)
+        if body:
+            rt = CellRichText(TextBlock(font_bld, f"{prefix} "), TextBlock(font_reg, body))
+            full_len_text = f"{prefix} {body}"
+        else:
+            rt = CellRichText(TextBlock(font_bld, prefix))
+            full_len_text = prefix
+
+        cell_desc = ws.cell(cur_row, 1, rt)
+        cell_desc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        val_raw = it.get("valor")
+        cell_val = ws.cell(cur_row, 4)
+        if val_raw is not None and str(val_raw).strip() != "":
+            cell_val.value = float(val_raw)
+        else:
+            cell_val.value = 0.0
+        cell_val.number_format = '"R$" * #,##0.00'
+        cell_val.font = XLFont(name="Calibri", size=11)
+        cell_val.alignment = Alignment(horizontal="right", vertical="center")
+
+        for c in range(1, 5):
+            ws.cell(cur_row, c).border = gold_border
+
+        # Altura dinâmica para não cortar texto na col A (45 chars de largura útil)
+        n_linhas = 0
+        for par in full_len_text.split("\n"):
+            n_linhas += max(1, (len(par) + 42) // 43)
+        ws.row_dimensions[cur_row].height = max(24, n_linhas * 15.5 + 8)
+        cur_row += 1
+
+    last_item_row = cur_row - 1
+    # Linha TOTAL
+    ws.row_dimensions[cur_row].height = 24
+    c_tot_lbl = ws.cell(cur_row, 1, "TOTAL")
+    c_tot_lbl.font = XLFont(name="Calibri", size=11, bold=True)
+    c_tot_lbl.alignment = Alignment(horizontal="left", vertical="center")
+
+    c_tot_val = ws.cell(cur_row, 4)
+    if last_item_row >= start_row:
+        c_tot_val.value = f"=SUM(D{start_row}:D{last_item_row})"
+    else:
+        c_tot_val.value = 0.0
+    c_tot_val.number_format = '"R$" * #,##0.00'
+    c_tot_val.font = XLFont(name="Calibri", size=11, bold=True)
+    c_tot_val.alignment = Alignment(horizontal="right", vertical="center")
+    for c in range(1, 5):
+        ws.cell(cur_row, c).border = gold_border
+    cur_row += 1
+
+    # Obs validade
+    ws.row_dimensions[cur_row].height = 22
+    c_val = ws.cell(cur_row, 1, f"Obs: Orçamento válido por {validade} dias.")
+    c_val.font = XLFont(name="Calibri", size=10, bold=True, italic=True)
+    cur_row += 1
+
+    ws.row_dimensions[cur_row].height = 20
+    c_obs_h = ws.cell(cur_row, 1, "Obs:")
+    c_obs_h.font = XLFont(name="Calibri", size=10, bold=True)
+    cur_row += 1
+
+    for obs in obs_itens:
+        if isinstance(obs, dict):
+            if not obs.get("ativo", True):
+                continue
+            txt = (obs.get("texto") or "").strip()
+        else:
+            txt = str(obs).strip()
+        if not txt:
+            continue
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+        c_o = ws.cell(cur_row, 1, f" - {txt}")
+        c_o.font = XLFont(name="Calibri", size=10)
+        c_o.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        n_l = max(1, (len(txt) + 88) // 90)
+        ws.row_dimensions[cur_row].height = max(18, n_l * 14.5 + 3)
+        cur_row += 1
+
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
+    orc = projeto.get("orcamento") or {}
+    cliente = (orc.get("cliente") or "").strip() or (projeto.get("pranchas", [{}])[0].get("cliente") if projeto.get("pranchas") else "") or ""
+    data_orc = normalizar_data_ddmmyyyy(orc.get("data"))
+    validade = int(orc.get("validadeDias") or config.get("orcamentoPadrao", {}).get("validadeDias", 7) or 7)
+    itens = orc.get("itens") or []
+    obs_itens = orc.get("obsItens")
+    if obs_itens is None:
+        obs_itens = config.get("orcamentoPadrao", {}).get("obsItens", [])
+
+    f_reg, f_bld, f_ita, f_bi = _get_pdf_fonts()
+
+    doc = pymupdf.open()
+    W, H = 595.28, 841.89  # A4 Portrait
+    ML, MR, MT, MB = 26.0, 26.0, 26.0, 30.0
+    CW = W - ML - MR
+    col1_w = CW * 0.76
+    col2_w = CW - col1_w
+    gold_rgb = (242 / 255.0, 188 / 255.0, 28 / 255.0)
+    border_w = 0.85
+
+    page = doc.new_page(width=W, height=H)
+    y = MT
+
+    # Banner superior
+    banner_bytes = gerar_banner_cabecalho_png(projeto, config, project_dir, app_dir, prefixo_cnpj=False)
+    bh = CW * (360.0 / 2100.0)
+    page.insert_image(pymupdf.Rect(ML, y, ML + CW, y + bh), stream=banner_bytes)
+    y += bh + 4
+
+    def draw_row_borders(pg, ry, rh, cols_x):
+        for i in range(len(cols_x) - 1):
+            r = pymupdf.Rect(cols_x[i], ry, cols_x[i + 1], ry + rh)
+            pg.draw_rect(r, color=gold_rgb, width=border_w)
+
+    # Linha Data | CLIENTE
+    row_h = 22.0
+    x_mid_hdr = ML + 175.0
+    draw_row_borders(page, y, row_h, [ML, x_mid_hdr, ML + CW])
+    _draw_wrapped_lines(page, ML + 6, y + 5, [[(data_orc, f_bi)]], 10.5, 13, align="center", box_w=175 - 12)
+    _draw_wrapped_lines(page, x_mid_hdr + 8, y + 5, [[(f"CLIENTE: {cliente}", f_bi)]], 10.5, 13)
+    y += row_h
+
+    # Cabeçalho Ambientes | TOTAL
+    draw_row_borders(page, y, row_h, [ML, ML + col1_w, ML + CW])
+    _draw_wrapped_lines(page, ML + 6, y + 5, [[("Ambientes", f_bld)]], 10.5, 13, align="center", box_w=col1_w - 12)
+    _draw_wrapped_lines(page, ML + col1_w + 6, y + 5, [[("TOTAL", f_bld)]], 10.5, 13, align="center", box_w=col2_w - 12)
+    y += row_h
+
+    fs_body = 9.5
+    lh_body = 13.0
+    pad_y = 6.0
+    pad_x = 6.0
+    total_soma = 0.0
+
+    for it in itens:
+        prefix, body = _split_titulo_desc(it)
+        tokens = _tokenize_plain(f"{prefix} ", f_bld)
+        if body:
+            tokens.extend(_tokenize_plain(body, f_reg))
+        wrapped = _wrap_tokens(tokens, col1_w - pad_x * 2, fs_body)
+        rh = max(24.0, len(wrapped) * lh_body + pad_y * 2)
+
+        if y + rh > H - MB:
+            page = doc.new_page(width=W, height=H)
+            y = MT
+
+        draw_row_borders(page, y, rh, [ML, ML + col1_w, ML + CW])
+        _draw_wrapped_lines(page, ML + pad_x, y + pad_y, wrapped, fs_body, lh_body)
+
+        val = float(it.get("valor") or 0.0)
+        total_soma += val
+        val_txt = formatar_brl(val)
+        vy = y + (rh - lh_body) / 2.0
+        _draw_wrapped_lines(page, ML + col1_w + pad_x, vy, [[(val_txt, f_reg)]], fs_body, lh_body, align="right", box_w=col2_w - pad_x * 2)
+        y += rh
+
+    # Linha TOTAL
+    tot_rh = 24.0
+    if y + tot_rh > H - MB:
+        page = doc.new_page(width=W, height=H)
+        y = MT
+    draw_row_borders(page, y, tot_rh, [ML, ML + col1_w, ML + CW])
+    _draw_wrapped_lines(page, ML + pad_x, y + 6, [[("TOTAL", f_bld)]], 10.5, 13)
+    _draw_wrapped_lines(page, ML + col1_w + pad_x, y + 6, [[(formatar_brl(total_soma), f_bld)]], 10.5, 13, align="right", box_w=col2_w - pad_x * 2)
+    y += tot_rh + 8
+
+    # Obs validade
+    if y + 36 > H - MB:
+        page = doc.new_page(width=W, height=H)
+        y = MT
+    _draw_wrapped_lines(page, ML, y, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], 9.5, 13)
+    y += 18
+    _draw_wrapped_lines(page, ML, y, [[("Obs:", f_bld)]], 9.5, 13)
+    y += 15
+
+    for obs in obs_itens:
+        if isinstance(obs, dict):
+            if not obs.get("ativo", True):
+                continue
+            txt = (obs.get("texto") or "").strip()
+        else:
+            txt = str(obs).strip()
+        if not txt:
+            continue
+        lines_o = _wrap_tokens(_tokenize_plain(f" - {txt}", f_reg), CW - 4, 9.0)
+        oh = len(lines_o) * 12.2 + 2
+        if y + oh > H - MB:
+            page = doc.new_page(width=W, height=H)
+            y = MT
+        _draw_wrapped_lines(page, ML, y, lines_o, 9.0, 12.2)
+        y += oh
+
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    return out.getvalue()
+
+
+# =============================================================================
+# CONTRATO: Helpers + .DOCX + .PDF
+# =============================================================================
+
+def _preparar_dados_contrato(projeto: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    orc = projeto.get("orcamento") or {}
+    con = projeto.get("contrato") or {}
+    itens = orc.get("itens") or []
+
+    total_bruto = 0.0
+    itens_calc = []
+    for idx, it in enumerate(itens, start=1):
+        q_raw = it.get("quantidade", 1)
+        try:
+            quant = float(q_raw if q_raw not in (None, "") else 1)
+        except Exception:
+            quant = 1.0
+        val_unit = float(it.get("valor") or 0.0)
+        sub = round(val_unit * quant, 2)
+        total_bruto += sub
+        prefix, body = _split_titulo_desc(it)
+        desc_full = f"{prefix} {body}".strip() if body else prefix
+        itens_calc.append({
+            "item": idx,
+            "quant": int(quant) if quant == int(quant) else quant,
+            "descricao": desc_full,
+            "prefix": prefix,
+            "body": body,
+            "total": sub,
+        })
+
+    total_bruto = round(total_bruto, 2)
+    val_final_raw = con.get("valorFinal")
+    if val_final_raw is None or str(val_final_raw).strip() == "":
+        valor_final = total_bruto
+    else:
+        valor_final = round(float(val_final_raw), 2)
+
+    nome_contrato = (con.get("nome") or "").strip() or (orc.get("cliente") or "").strip()
+    data_fech = normalizar_data_ddmmyyyy(con.get("dataFechamento"))
+    data_assin = normalizar_data_ddmmyyyy(con.get("dataAssinatura") or data_fech)
+    prazo_raw = (con.get("prazoEntrega") or "").strip()
+    if prazo_raw and not prazo_raw.lower().startswith("até"):
+        prazo_fmt = f"Até {normalizar_data_ddmmyyyy(prazo_raw)}" if re.match(r"^\d", prazo_raw) else prazo_raw
+    else:
+        prazo_fmt = prazo_raw or ""
+
+    parcelas = con.get("parcelas") or []
+    soma_parcelas = round(sum(float(p.get("valor") or 0.0) for p in parcelas), 2)
+
+    clausulas = con.get("clausulas")
+    if clausulas is None:
+        clausulas = config.get("contratoPadrao", {}).get("clausulas", [])
+
+    extras = con.get("extras") or {}
+
+    return {
+        "pedidoNumero": str(con.get("pedidoNumero") or "").strip(),
+        "dataFechamento": data_fech,
+        "dataAssinatura": data_assin,
+        "localAssinatura": (con.get("localAssinatura") or config.get("contratoPadrao", {}).get("localAssinatura") or "").strip(),
+        "nome": nome_contrato,
+        "cpf": (con.get("cpf") or "").strip(),
+        "endereco": (con.get("endereco") or "").strip(),
+        "cidade": (con.get("cidade") or "").strip(),
+        "uf": (con.get("uf") or "").strip(),
+        "cep": (con.get("cep") or "").strip(),
+        "dataNascimento": (con.get("dataNascimento") or "").strip(),
+        "celular": (con.get("celular") or "").strip(),
+        "email": (con.get("email") or "").strip(),
+        "itens": itens_calc,
+        "totalBruto": total_bruto,
+        "valorFinal": valor_final,
+        "valorExtenso": valor_por_extenso_brl(valor_final),
+        "prazoEntrega": prazo_fmt,
+        "parcelas": parcelas,
+        "somaParcelas": soma_parcelas,
+        "clausulas": clausulas,
+        "extras": extras,
+    }
+
+
+def _docx_set_table_borders(table, color_hex: str = "FFC000", sz: str = "6"):
+    tblPr = table._tbl.tblPr
+    borders = parse_xml(
+        f'<w:tblBorders {nsdecls("w")}>'
+        f'<w:top w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'<w:left w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'<w:bottom w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'<w:right w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'<w:insideH w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'<w:insideV w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+        f'</w:tblBorders>'
+    )
+    tblPr.append(borders)
+
+
+def _docx_clear_borders(table):
+    tblPr = table._tbl.tblPr
+    borders = parse_xml(
+        f'<w:tblBorders {nsdecls("w")}>'
+        f'<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/>'
+        f'<w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>'
+        f'</w:tblBorders>'
+    )
+    tblPr.append(borders)
+
+
+def _docx_cell_pad(cell, top=55, bottom=55, left=90, right=90):
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = parse_xml(
+        f'<w:tcMar {nsdecls("w")}>'
+        f'<w:top w:w="{top}" w:type="dxa"/>'
+        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
+        f'<w:left w:w="{left}" w:type="dxa"/>'
+        f'<w:right w:w="{right}" w:type="dxa"/>'
+        f'</w:tcMar>'
+    )
+    tcPr.append(tcMar)
+
+
+def _docx_write_cell(cell, text: str, bold: bool = False, size: float = 9.5, align=WD_ALIGN_PARAGRAPH.LEFT):
+    cell.text = ""
+    cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    _docx_cell_pad(cell)
+    p = cell.paragraphs[0]
+    p.alignment = align
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    run = p.add_run(str(text or ""))
+    run.font.name = "Arial"
+    run.font.size = Pt(size)
+    run.bold = bold
+    return p
+
+
+def gerar_contrato_docx(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
+    d = _preparar_dados_contrato(projeto, config)
+    emp = config.get("empresa", {}) or {}
+    conta = config.get("conta", {}) or {}
+
+    doc = docx.Document()
+    sec = doc.sections[0]
+    sec.page_width = Cm(21.0)
+    sec.page_height = Cm(29.7)
+    sec.left_margin = Cm(1.0)
+    sec.right_margin = Cm(0.8)
+    sec.top_margin = Cm(0.6)
+    sec.bottom_margin = Cm(0.8)
+
+    # Banner
+    p_ban = doc.add_paragraph()
+    p_ban.paragraph_format.space_before = Pt(0)
+    p_ban.paragraph_format.space_after = Pt(4)
+    banner_bytes = gerar_banner_cabecalho_png(projeto, config, project_dir, app_dir, prefixo_cnpj=True)
+    p_ban.add_run().add_picture(io.BytesIO(banner_bytes), width=Cm(19.2))
+
+    # Tabela 1: Dados do pedido e cliente (7 colunas lógicas em grade de largura 19.2cm)
+    # Cols: 0=2.8cm, 1=2.0cm, 2=4.5cm, 3=2.7cm, 4=2.2cm, 5=2.4cm, 6=2.6cm (soma = 19.2cm)
+    widths_hdr = [Cm(2.6), Cm(2.4), Cm(4.8), Cm(2.4), Cm(2.2), Cm(2.2), Cm(2.6)]
+    t1 = doc.add_table(rows=0, cols=7)
+    t1.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t1.autofit = False
+    _docx_set_table_borders(t1, "FFC000", "6")
+
+    def add_row_merged(specs):
+        row = t1.add_row()
+        for c_i, w in enumerate(widths_hdr):
+            row.cells[c_i].width = w
+        for c_start, c_end, txt, bold, align in specs:
+            cell = row.cells[c_start]
+            if c_end > c_start:
+                cell.merge(row.cells[c_end])
+            _docx_write_cell(cell, txt, bold=bold, size=9.5, align=align)
+        return row
+
+    add_row_merged([(0, 1, "Pedido nº.:", True, WD_ALIGN_PARAGRAPH.LEFT), (2, 6, d["pedidoNumero"], True, WD_ALIGN_PARAGRAPH.LEFT)])
+    add_row_merged([(0, 1, "Data Fechamento:", True, WD_ALIGN_PARAGRAPH.LEFT), (2, 6, d["dataFechamento"], True, WD_ALIGN_PARAGRAPH.RIGHT)])
+    add_row_merged([(0, 0, "Nome:", True, WD_ALIGN_PARAGRAPH.LEFT), (1, 6, d["nome"], True, WD_ALIGN_PARAGRAPH.LEFT)])
+    add_row_merged([(0, 0, "CPF:", True, WD_ALIGN_PARAGRAPH.LEFT), (1, 6, d["cpf"], True, WD_ALIGN_PARAGRAPH.LEFT)])
+    add_row_merged([(0, 0, "End:", True, WD_ALIGN_PARAGRAPH.LEFT), (1, 6, d["endereco"], True, WD_ALIGN_PARAGRAPH.LEFT)])
+    add_row_merged([
+        (0, 0, "Cidade:", True, WD_ALIGN_PARAGRAPH.LEFT),
+        (1, 4, d["cidade"], True, WD_ALIGN_PARAGRAPH.LEFT),
+        (5, 6, f"UF: {d['uf']}", True, WD_ALIGN_PARAGRAPH.LEFT),
+    ])
+    add_row_merged([
+        (0, 0, "Cep:", True, WD_ALIGN_PARAGRAPH.LEFT),
+        (1, 2, d["cep"], True, WD_ALIGN_PARAGRAPH.LEFT),
+        (3, 4, "Data de nascimento:", True, WD_ALIGN_PARAGRAPH.LEFT),
+        (5, 6, d["dataNascimento"], False, WD_ALIGN_PARAGRAPH.LEFT),
+    ])
+    add_row_merged([
+        (0, 0, "Celular:", True, WD_ALIGN_PARAGRAPH.LEFT),
+        (1, 2, d["celular"], True, WD_ALIGN_PARAGRAPH.LEFT),
+        (3, 3, "Email:", True, WD_ALIGN_PARAGRAPH.LEFT),
+        (4, 6, d["email"], False, WD_ALIGN_PARAGRAPH.LEFT),
+    ])
+
+    extras = d["extras"] or {}
+    if extras.get("rg") or extras.get("estadoCivilProfissao"):
+        add_row_merged([
+            (0, 0, "RG:", True, WD_ALIGN_PARAGRAPH.LEFT),
+            (1, 2, extras.get("rg", ""), False, WD_ALIGN_PARAGRAPH.LEFT),
+            (3, 4, "Estado civil / Prof.:", True, WD_ALIGN_PARAGRAPH.LEFT),
+            (5, 6, extras.get("estadoCivilProfissao", ""), False, WD_ALIGN_PARAGRAPH.LEFT),
+        ])
+    if extras.get("enderecoEntrega"):
+        add_row_merged([
+            (0, 1, "End. Entrega/Montagem:", True, WD_ALIGN_PARAGRAPH.LEFT),
+            (2, 6, extras.get("enderecoEntrega", ""), False, WD_ALIGN_PARAGRAPH.LEFT),
+        ])
+    if extras.get("vendedor") or extras.get("dataMedicao") or extras.get("prazoMontagem"):
+        add_row_merged([
+            (0, 0, "Vendedor:", True, WD_ALIGN_PARAGRAPH.LEFT),
+            (1, 2, extras.get("vendedor", ""), False, WD_ALIGN_PARAGRAPH.LEFT),
+            (3, 4, "Medição / Montagem:", True, WD_ALIGN_PARAGRAPH.LEFT),
+            (5, 6, " / ".join(x for x in [extras.get("dataMedicao", ""), extras.get("prazoMontagem", "")] if x), False, WD_ALIGN_PARAGRAPH.LEFT),
+        ])
+
+    # Espaçamento sutil antes da tabela de itens
+    p_sp = doc.add_paragraph()
+    p_sp.paragraph_format.space_before = Pt(2)
+    p_sp.paragraph_format.space_after = Pt(2)
+
+    # Tabela 2: Itens (ITEM | QUANT. | DESCRIÇÃO | TOTAL) — 19.2 cm
+    w_itens = [Cm(1.2), Cm(1.5), Cm(13.3), Cm(3.2)]
+    t2 = doc.add_table(rows=1, cols=4)
+    t2.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t2.autofit = False
+    _docx_set_table_borders(t2, "FFC000", "6")
+    headers_it = ["ITEM", "QUANT.", "DESCRIÇÃO", "TOTAL"]
+    for idx, txt in enumerate(headers_it):
+        t2.rows[0].cells[idx].width = w_itens[idx]
+        _docx_write_cell(t2.rows[0].cells[idx], txt, bold=False, size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    for it in d["itens"]:
+        r = t2.add_row()
+        for idx, w in enumerate(w_itens):
+            r.cells[idx].width = w
+        _docx_write_cell(r.cells[0], str(it["item"]), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[1], str(it["quant"]), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        p_d = r.cells[2].paragraphs[0]
+        r.cells[2].vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        _docx_cell_pad(r.cells[2])
+        p_d.paragraph_format.space_before = Pt(0)
+        p_d.paragraph_format.space_after = Pt(0)
+        rb = p_d.add_run(f"{it['prefix']} ")
+        rb.font.name = "Arial"
+        rb.font.size = Pt(9.0)
+        rb.bold = True
+        if it["body"]:
+            rn = p_d.add_run(it["body"])
+            rn.font.name = "Arial"
+            rn.font.size = Pt(9.0)
+        _docx_write_cell(r.cells[3], formatar_brl(it["total"]), size=9.0, align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    # TOTAL e VALOR FINAL COM DESCONTO
+    r_tot = t2.add_row()
+    for idx, w in enumerate(w_itens):
+        r_tot.cells[idx].width = w
+    r_tot.cells[0].merge(r_tot.cells[2])
+    _docx_write_cell(r_tot.cells[0], "TOTAL:", bold=True, size=9.5, align=WD_ALIGN_PARAGRAPH.RIGHT)
+    _docx_write_cell(r_tot.cells[3], formatar_brl(d["totalBruto"]), bold=True, size=9.5, align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    r_fin = t2.add_row()
+    for idx, w in enumerate(w_itens):
+        r_fin.cells[idx].width = w
+    r_fin.cells[0].merge(r_fin.cells[2])
+    _docx_write_cell(r_fin.cells[0], "VALOR FINAL COM DESCONTO:", bold=True, size=9.5, align=WD_ALIGN_PARAGRAPH.RIGHT)
+    _docx_write_cell(r_fin.cells[3], formatar_brl(d["valorFinal"]), bold=True, size=9.5, align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    # CONDIÇÕES GERAIS
+    p_cg = doc.add_paragraph()
+    p_cg.paragraph_format.space_before = Pt(8)
+    p_cg.paragraph_format.space_after = Pt(3)
+    rcg = p_cg.add_run("CONDIÇÕES GERAIS:")
+    rcg.font.name = "Arial"
+    rcg.font.size = Pt(9.5)
+    rcg.bold = True
+
+    for cl in d["clausulas"]:
+        if isinstance(cl, dict):
+            if not cl.get("ativa", True):
+                continue
+            letra = (cl.get("letra") or "").strip()
+            txt = (cl.get("texto") or "").strip()
+            linha = f"{letra}) {txt}" if letra and not txt.lower().startswith(f"{letra})") else txt
+        else:
+            linha = str(cl).strip()
+        if not linha:
+            continue
+        pc = doc.add_paragraph()
+        pc.paragraph_format.space_before = Pt(1)
+        pc.paragraph_format.space_after = Pt(1)
+        rc = pc.add_run(linha)
+        rc.font.name = "Arial"
+        rc.font.size = Pt(8.5)
+
+    # VALOR DO PRODUTO + PRAZO DE ENTREGA
+    p_vp = doc.add_paragraph()
+    p_vp.paragraph_format.space_before = Pt(6)
+    p_vp.paragraph_format.space_after = Pt(3)
+    rvp = p_vp.add_run(f"VALOR DO PRODUTO: {d['valorExtenso']}.")
+    rvp.font.name = "Arial"
+    rvp.font.size = Pt(9.5)
+    rvp.bold = True
+
+    p_pe = doc.add_paragraph()
+    p_pe.paragraph_format.space_before = Pt(2)
+    p_pe.paragraph_format.space_after = Pt(5)
+    rpe = p_pe.add_run(f"PRAZO DE ENTREGA: {d['prazoEntrega']}")
+    rpe.font.name = "Arial"
+    rpe.font.size = Pt(9.5)
+    rpe.bold = True
+
+    # Condições de pagamento
+    p_cp = doc.add_paragraph()
+    p_cp.paragraph_format.space_before = Pt(2)
+    p_cp.paragraph_format.space_after = Pt(3)
+    rcp = p_cp.add_run("Condições de pagamento:")
+    rcp.font.name = "Arial"
+    rcp.font.size = Pt(9.5)
+    rcp.bold = True
+
+    w_pag = [Cm(1.6), Cm(3.2), Cm(4.2), Cm(3.1), Cm(3.3), Cm(3.8)]
+    t3 = doc.add_table(rows=1, cols=6)
+    t3.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t3.autofit = False
+    _docx_set_table_borders(t3, "FFC000", "6")
+    for idx, txt in enumerate(["PARC.", "BANCO", "CONDIÇÃO", "CHEQUE Nº", "VENCIMENTO", "VALOR"]):
+        t3.rows[0].cells[idx].width = w_pag[idx]
+        _docx_write_cell(t3.rows[0].cells[idx], txt, bold=False, size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    for p_item in d["parcelas"]:
+        r = t3.add_row()
+        for idx, w in enumerate(w_pag):
+            r.cells[idx].width = w
+        _docx_write_cell(r.cells[0], p_item.get("parc", ""), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[1], p_item.get("banco", ""), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[2], p_item.get("condicao", ""), bold=True, size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[3], p_item.get("cheque", ""), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[4], p_item.get("vencimento", ""), size=9.0, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(r.cells[5], formatar_brl(p_item.get("valor") or 0), size=9.0, align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    r_pt = t3.add_row()
+    for idx, w in enumerate(w_pag):
+        r_pt.cells[idx].width = w
+    r_pt.cells[0].merge(r_pt.cells[4])
+    _docx_write_cell(r_pt.cells[0], "TOTAL", bold=True, size=9.0, align=WD_ALIGN_PARAGRAPH.RIGHT)
+    _docx_write_cell(r_pt.cells[5], formatar_brl(d["somaParcelas"]), bold=True, size=9.0, align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    # DADOS DA CONTA
+    p_dc_h = doc.add_paragraph()
+    p_dc_h.paragraph_format.space_before = Pt(10)
+    p_dc_h.paragraph_format.space_after = Pt(2)
+    rdc = p_dc_h.add_run("DADOS DA CONTA")
+    rdc.font.name = "Arial"
+    rdc.font.size = Pt(9.5)
+    rdc.bold = True
+
+    linhas_conta = [
+        f"BANCO: {conta.get('banco', '')}",
+        f"AGÊNCIA: {conta.get('agencia', '')}",
+        f"CONTA: {conta.get('conta', '')}",
+        f"RAZÃO SOCIAL: {conta.get('razaoSocial', '')}",
+        f"CNPJ: {conta.get('cnpj', '')}",
+        f"{conta.get('pix', '')}",
+    ]
+    for lc in linhas_conta:
+        if not lc.strip().endswith(":") and lc.strip():
+            pl = doc.add_paragraph()
+            pl.paragraph_format.space_before = Pt(1)
+            pl.paragraph_format.space_after = Pt(1)
+            rl = pl.add_run(lc)
+            rl.font.name = "Arial"
+            rl.font.size = Pt(9.0)
+
+    if extras.get("foro"):
+        pf = doc.add_paragraph()
+        pf.paragraph_format.space_before = Pt(6)
+        pf.paragraph_format.space_after = Pt(2)
+        rf = pf.add_run(f"FORO: {extras['foro']}")
+        rf.font.name = "Arial"
+        rf.font.size = Pt(8.5)
+
+    # Local e Data
+    p_loc = doc.add_paragraph()
+    p_loc.paragraph_format.space_before = Pt(12)
+    p_loc.paragraph_format.space_after = Pt(28)
+    loc_str = f"{d['localAssinatura']}, {d['dataAssinatura']}" if d["localAssinatura"] else d["dataAssinatura"]
+    rloc = p_loc.add_run(loc_str)
+    rloc.font.name = "Arial"
+    rloc.font.size = Pt(9.5)
+
+    # Assinaturas
+    t_sig = doc.add_table(rows=1, cols=2)
+    t_sig.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t_sig.autofit = False
+    _docx_clear_borders(t_sig)
+    t_sig.rows[0].cells[0].width = Cm(9.6)
+    t_sig.rows[0].cells[1].width = Cm(9.6)
+    _docx_write_cell(
+        t_sig.rows[0].cells[0],
+        f"_____________________________\nAssinatura do cliente\n{d['nome']}",
+        bold=False, size=9.5, align=WD_ALIGN_PARAGRAPH.CENTER,
+    )
+    cnpj_emp = (emp.get("cnpj") or "").strip()
+    emp_sig = "_____________________________\nAssinatura da empresa"
+    if cnpj_emp:
+        emp_sig += f"\nCNPJ {cnpj_emp}"
+    _docx_write_cell(
+        t_sig.rows[0].cells[1],
+        emp_sig,
+        bold=True, size=9.5, align=WD_ALIGN_PARAGRAPH.CENTER,
+    )
+
+    if extras.get("testemunha1") or extras.get("testemunha2"):
+        p_tw = doc.add_paragraph()
+        p_tw.paragraph_format.space_before = Pt(18)
+        t_w = doc.add_table(rows=1, cols=2)
+        t_w.alignment = WD_TABLE_ALIGNMENT.CENTER
+        t_w.autofit = False
+        _docx_clear_borders(t_w)
+        t_w.rows[0].cells[0].width = Cm(9.6)
+        t_w.rows[0].cells[1].width = Cm(9.6)
+        _docx_write_cell(t_w.rows[0].cells[0], f"_____________________________\nTestemunha 1: {extras.get('testemunha1', '')}", size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _docx_write_cell(t_w.rows[0].cells[1], f"_____________________________\nTestemunha 2: {extras.get('testemunha2', '')}", size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
+def gerar_contrato_pdf(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
+    d = _preparar_dados_contrato(projeto, config)
+    emp = config.get("empresa", {}) or {}
+    conta = config.get("conta", {}) or {}
+    f_reg, f_bld, f_ita, f_bi = _get_pdf_fonts()
+
+    doc = pymupdf.open()
+    W, H = 595.28, 841.89
+    ML, MR, MT, MB = 26.0, 22.0, 22.0, 28.0
+    CW = W - ML - MR
+    gold_rgb = (242 / 255.0, 188 / 255.0, 28 / 255.0)
+    bw = 0.85
+
+    page = doc.new_page(width=W, height=H)
+    y = MT
+
+    def ensure_space(needed_h: float):
+        nonlocal page, y
+        if y + needed_h > H - MB:
+            page = doc.new_page(width=W, height=H)
+            y = MT
+
+    # Banner
+    banner_bytes = gerar_banner_cabecalho_png(projeto, config, project_dir, app_dir, prefixo_cnpj=True)
+    bh = CW * (360.0 / 2100.0)
+    page.insert_image(pymupdf.Rect(ML, y, ML + CW, y + bh), stream=banner_bytes)
+    y += bh + 4
+
+    def draw_cells(spans_specs, fs=9.0, lh=12.5, pad_y=4.5, pad_x=5.0, min_h=19.0):
+        nonlocal y
+        # Calcula largura e linhas de cada célula mesclada
+        rendered = []
+        max_h = min_h
+        for x0, x1, txt_parts, align in spans_specs:
+            w_cell = x1 - x0
+            toks = []
+            for seg_txt, seg_font in txt_parts:
+                toks.extend(_tokenize_plain(seg_txt, seg_font))
+            wrapped = _wrap_tokens(toks, max(20.0, w_cell - pad_x * 2), fs)
+            if not wrapped:
+                wrapped = [[("", f_reg)]]
+            h_cell = len(wrapped) * lh + pad_y * 2
+            if h_cell > max_h:
+                max_h = h_cell
+            rendered.append((x0, x1, wrapped, align))
+
+        ensure_space(max_h)
+        for x0, x1, wrapped, align in rendered:
+            page.draw_rect(pymupdf.Rect(x0, y, x1, y + max_h), color=gold_rgb, width=bw)
+            cy = y + (max_h - len(wrapped) * lh) / 2.0
+            _draw_wrapped_lines(page, x0 + pad_x, cy, wrapped, fs, lh, align=align, box_w=(x1 - x0 - pad_x * 2))
+        y += max_h
+
+    # Cabeçalho dados cliente
+    x_lbl = ML + 105.0
+    x_mid = ML + 255.0
+    x_lbl2 = ML + 365.0
+    x_end = ML + CW
+
+    draw_cells([(ML, x_lbl, [("Pedido nº.:", f_bld)], "left"), (x_lbl, x_end, [(d["pedidoNumero"], f_bld)], "left")])
+    draw_cells([(ML, x_lbl, [("Data Fechamento:", f_bld)], "left"), (x_lbl, x_end, [(d["dataFechamento"], f_bld)], "right")])
+    draw_cells([(ML, x_lbl, [("Nome:", f_bld)], "left"), (x_lbl, x_end, [(d["nome"], f_bld)], "left")])
+    draw_cells([(ML, x_lbl, [("CPF:", f_bld)], "left"), (x_lbl, x_end, [(d["cpf"], f_bld)], "left")])
+    draw_cells([(ML, x_lbl, [("End:", f_bld)], "left"), (x_lbl, x_end, [(d["endereco"], f_bld)], "left")])
+    draw_cells([
+        (ML, x_lbl, [("Cidade:", f_bld)], "left"),
+        (x_lbl, x_lbl2, [(d["cidade"], f_bld)], "left"),
+        (x_lbl2, x_end, [(f"UF: {d['uf']}", f_bld)], "left"),
+    ])
+    draw_cells([
+        (ML, x_lbl, [("Cep:", f_bld)], "left"),
+        (x_lbl, x_mid, [(d["cep"], f_bld)], "left"),
+        (x_mid, x_lbl2, [("Data de nascimento:", f_bld)], "left"),
+        (x_lbl2, x_end, [(d["dataNascimento"], f_reg)], "left"),
+    ])
+    draw_cells([
+        (ML, x_lbl, [("Celular:", f_bld)], "left"),
+        (x_lbl, x_mid, [(d["celular"], f_bld)], "left"),
+        (x_mid, x_lbl2, [("Email:", f_bld)], "left"),
+        (x_lbl2, x_end, [(d["email"], f_reg)], "left"),
+    ])
+
+    extras = d["extras"] or {}
+    if extras.get("rg") or extras.get("estadoCivilProfissao"):
+        draw_cells([
+            (ML, x_lbl, [("RG:", f_bld)], "left"),
+            (x_lbl, x_mid, [(extras.get("rg", ""), f_reg)], "left"),
+            (x_mid, x_lbl2, [("Est. Civil / Prof.:", f_bld)], "left"),
+            (x_lbl2, x_end, [(extras.get("estadoCivilProfissao", ""), f_reg)], "left"),
+        ])
+    if extras.get("enderecoEntrega"):
+        draw_cells([(ML, x_lbl, [("End. Entrega:", f_bld)], "left"), (x_lbl, x_end, [(extras.get("enderecoEntrega", ""), f_reg)], "left")])
+    if extras.get("vendedor") or extras.get("dataMedicao") or extras.get("prazoMontagem"):
+        det = " / ".join(x for x in [extras.get("dataMedicao", ""), extras.get("prazoMontagem", "")] if x)
+        draw_cells([
+            (ML, x_lbl, [("Vendedor:", f_bld)], "left"),
+            (x_lbl, x_mid, [(extras.get("vendedor", ""), f_reg)], "left"),
+            (x_mid, x_lbl2, [("Medição / Montagem:", f_bld)], "left"),
+            (x_lbl2, x_end, [(det, f_reg)], "left"),
+        ])
+
+    # Pequena faixa divisória vazia como no modelo
+    y += 4
+
+    # Tabela Itens
+    w_i = [34.0, 44.0, CW - 166.0, 88.0]
+    xi = [ML, ML + w_i[0], ML + w_i[0] + w_i[1], ML + w_i[0] + w_i[1] + w_i[2], ML + CW]
+    draw_cells([
+        (xi[0], xi[1], [("ITEM", f_reg)], "center"),
+        (xi[1], xi[2], [("QUANT.", f_reg)], "center"),
+        (xi[2], xi[3], [("DESCRIÇÃO", f_reg)], "center"),
+        (xi[3], xi[4], [("TOTAL", f_reg)], "center"),
+    ], fs=8.0, min_h=17.0)
+
+    for it in d["itens"]:
+        desc_parts = [(f"{it['prefix']} ", f_bld)]
+        if it["body"]:
+            desc_parts.append((it["body"], f_reg))
+        draw_cells([
+            (xi[0], xi[1], [(str(it["item"]), f_reg)], "center"),
+            (xi[1], xi[2], [(str(it["quant"]), f_reg)], "center"),
+            (xi[2], xi[3], desc_parts, "left"),
+            (xi[3], xi[4], [(formatar_brl(it["total"]), f_reg)], "right"),
+        ], fs=8.8, lh=12.0, min_h=20.0)
+
+    draw_cells([
+        (xi[0], xi[3], [("TOTAL:", f_bld)], "right"),
+        (xi[3], xi[4], [(formatar_brl(d["totalBruto"]), f_bld)], "right"),
+    ], fs=9.5, min_h=20.0)
+    draw_cells([
+        (xi[0], xi[3], [("VALOR FINAL COM DESCONTO:", f_bld)], "right"),
+        (xi[3], xi[4], [(formatar_brl(d["valorFinal"]), f_bld)], "right"),
+    ], fs=9.5, min_h=20.0)
+
+    # CONDIÇÕES GERAIS
+    y += 8
+    ensure_space(22)
+    _draw_wrapped_lines(page, ML, y, [[("CONDIÇÕES GERAIS:", f_bld)]], 9.5, 13)
+    y += 16
+
+    for cl in d["clausulas"]:
+        if isinstance(cl, dict):
+            if not cl.get("ativa", True):
+                continue
+            letra = (cl.get("letra") or "").strip()
+            txt = (cl.get("texto") or "").strip()
+            linha = f"{letra}) {txt}" if letra and not txt.lower().startswith(f"{letra})") else txt
+        else:
+            linha = str(cl).strip()
+        if not linha:
+            continue
+        wrapped_cl = _wrap_tokens(_tokenize_plain(linha, f_reg), CW - 4, 8.5)
+        ch = len(wrapped_cl) * 11.4 + 2.0
+        ensure_space(ch)
+        _draw_wrapped_lines(page, ML, y, wrapped_cl, 8.5, 11.4)
+        y += ch
+
+    # VALOR DO PRODUTO + PRAZO
+    y += 5
+    wrapped_vp = _wrap_tokens(_tokenize_plain(f"VALOR DO PRODUTO: {d['valorExtenso']}.", f_bld), CW, 9.5)
+    ensure_space(len(wrapped_vp) * 13 + 22)
+    _draw_wrapped_lines(page, ML, y, wrapped_vp, 9.5, 13)
+    y += len(wrapped_vp) * 13 + 4
+
+    _draw_wrapped_lines(page, ML, y, [[(f"PRAZO DE ENTREGA: {d['prazoEntrega']}", f_bld)]], 9.5, 13)
+    y += 18
+
+    # Condições de pagamento
+    ensure_space(60)
+    _draw_wrapped_lines(page, ML, y, [[("Condições de pagamento:", f_bld)]], 9.5, 13)
+    y += 16
+
+    wp = [42.0, 92.0, 118.0, 88.0, 96.0, CW - 436.0]
+    xp = [ML]
+    for w_val in wp:
+        xp.append(xp[-1] + w_val)
+
+    draw_cells([
+        (xp[0], xp[1], [("PARC.", f_reg)], "center"),
+        (xp[1], xp[2], [("BANCO", f_reg)], "center"),
+        (xp[2], xp[3], [("CONDIÇÃO", f_reg)], "center"),
+        (xp[3], xp[4], [("CHEQUE Nº", f_reg)], "center"),
+        (xp[4], xp[5], [("VENCIMENTO", f_reg)], "center"),
+        (xp[5], xp[6], [("VALOR", f_reg)], "center"),
+    ], fs=8.3, min_h=18.0)
+
+    for p_it in d["parcelas"]:
+        draw_cells([
+            (xp[0], xp[1], [(str(p_it.get("parc", "")), f_reg)], "center"),
+            (xp[1], xp[2], [(str(p_it.get("banco", "")), f_reg)], "center"),
+            (xp[2], xp[3], [(str(p_it.get("condicao", "")), f_bld)], "center"),
+            (xp[3], xp[4], [(str(p_it.get("cheque", "")), f_reg)], "center"),
+            (xp[4], xp[5], [(str(p_it.get("vencimento", "")), f_reg)], "center"),
+            (xp[5], xp[6], [(formatar_brl(p_it.get("valor") or 0), f_reg)], "right"),
+        ], fs=9.0, min_h=19.0)
+
+    draw_cells([
+        (xp[0], xp[5], [("TOTAL", f_bld)], "right"),
+        (xp[5], xp[6], [(formatar_brl(d["somaParcelas"]), f_bld)], "right"),
+    ], fs=9.2, min_h=20.0)
+
+    # DADOS DA CONTA + Local + Assinaturas
+    y += 14
+    ensure_space(170)
+    _draw_wrapped_lines(page, ML, y, [[("DADOS DA CONTA", f_bld)]], 9.5, 13)
+    y += 15
+    linhas_conta = [
+        f"BANCO: {conta.get('banco', '')}",
+        f"AGÊNCIA: {conta.get('agencia', '')}",
+        f"CONTA: {conta.get('conta', '')}",
+        f"RAZÃO SOCIAL: {conta.get('razaoSocial', '')}",
+        f"CNPJ: {conta.get('cnpj', '')}",
+        f"{conta.get('pix', '')}",
+    ]
+    for lc in linhas_conta:
+        if lc.strip():
+            _draw_wrapped_lines(page, ML, y, [[(lc, f_reg)]], 9.2, 13)
+            y += 13
+
+    if extras.get("foro"):
+        y += 6
+        _draw_wrapped_lines(page, ML, y, [[(f"FORO: {extras['foro']}", f_reg)]], 8.5, 12)
+        y += 14
+
+    y += 14
+    loc_str = f"{d['localAssinatura']}, {d['dataAssinatura']}" if d["localAssinatura"] else d["dataAssinatura"]
+    _draw_wrapped_lines(page, ML, y, [[(loc_str, f_reg)]], 9.5, 13)
+    y += 42
+
+    ensure_space(55)
+    sig_w = (CW - 40.0) / 2.0
+    x_s1 = ML + 10.0
+    x_s2 = ML + CW - sig_w - 10.0
+    page.draw_line((x_s1, y), (x_s1 + sig_w, y), color=(0, 0, 0), width=0.9)
+    page.draw_line((x_s2, y), (x_s2 + sig_w, y), color=(0, 0, 0), width=0.9)
+
+    _draw_wrapped_lines(page, x_s1, y + 5, [[("Assinatura do cliente", f_reg)], [(d["nome"], f_reg)]], 9.5, 13, align="center", box_w=sig_w)
+    emp_lines = [[("Assinatura da empresa", f_reg)]]
+    cnpj_emp = (emp.get("cnpj") or "").strip()
+    if cnpj_emp:
+        emp_lines.append([(f"CNPJ {cnpj_emp}", f_bld)])
+    _draw_wrapped_lines(page, x_s2, y + 5, emp_lines, 9.5, 13, align="center", box_w=sig_w)
+    y += 42
+
+    if extras.get("testemunha1") or extras.get("testemunha2"):
+        ensure_space(45)
+        y += 14
+        page.draw_line((x_s1, y), (x_s1 + sig_w, y), color=(0, 0, 0), width=0.8)
+        page.draw_line((x_s2, y), (x_s2 + sig_w, y), color=(0, 0, 0), width=0.8)
+        _draw_wrapped_lines(page, x_s1, y + 4, [[(f"Testemunha 1: {extras.get('testemunha1', '')}", f_reg)]], 8.5, 12, align="center", box_w=sig_w)
+        _draw_wrapped_lines(page, x_s2, y + 4, [[(f"Testemunha 2: {extras.get('testemunha2', '')}", f_reg)]], 8.5, 12, align="center", box_w=sig_w)
+
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    return out.getvalue()

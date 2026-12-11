@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Editor de Detalhamento</title>
+<link rel="stylesheet" href="/static/editor.css">
+</head>
+<body>
+
+<div class="app-shell">
+  <!-- Backdrop gaveta mobile -->
+  <div class="nav-backdrop" id="nav-backdrop"></div>
+
+  <!-- Menu lateral escuro fixo (recolhível / gaveta no celular) -->
+  <aside class="app-nav" id="app-nav" aria-label="Menu principal">
+    <div class="nav-brand">
+      <div class="nav-brand-left">
+        <span class="brand-mark" id="brand-logo-icon"></span>
+        <div class="nav-brand-text">
+          <div class="nav-brand-title">Editor de Detalhamento</div>
+          <div class="nav-brand-sub">PROJETOS TÉCNICOS</div>
+        </div>
+      </div>
+      <button type="button" class="nav-mobile-close" id="btn-close-nav-mobile" title="Fechar menu" aria-label="Fechar menu"></button>
+    </div>
+
+    <div class="nav-scroll">
+      <div class="nav-section-label">NAVEGAÇÃO</div>
+      <nav class="nav-list" role="tablist" aria-label="Módulos do projeto">
+        <button type="button" class="nav-item active" id="tab-detalhamento" data-tab="detalhamento">
+          <span class="nav-ic" id="nav-ic-det"></span>
+          <span class="nav-lbl">Detalhamento</span>
+        </button>
+        <button type="button" class="nav-item" id="tab-orcamento" data-tab="orcamento">
+          <span class="nav-ic" id="nav-ic-orc"></span>
+          <span class="nav-lbl">Orçamento</span>
+        </button>
+        <button type="button" class="nav-item" id="tab-contrato" data-tab="contrato">
+          <span class="nav-ic" id="nav-ic-con"></span>
+          <span class="nav-lbl">Contrato</span>
+        </button>
+      </nav>
+
+      <div class="nav-section-label">PROJETO</div>
+      <div class="nav-list">
+        <button type="button" class="nav-item" id="btn-abrir" title="Abrir arquivo projeto.json">
+          <span class="nav-ic" id="nav-ic-abrir"></span>
+          <span class="nav-lbl">Abrir projeto</span>
+        </button>
+        <button type="button" class="nav-item" id="btn-salvar" title="Salvar projeto (Ctrl+S)">
+          <span class="nav-ic" id="nav-ic-salvar"></span>
+          <span class="nav-lbl">Salvar projeto</span>
+        </button>
+        <button type="button" class="nav-item" id="btn-config" title="Configurações da empresa, Google Drive e textos padrão">
+          <span class="nav-ic" id="nav-ic-config"></span>
+          <span class="nav-lbl">Configurações</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Coluna principal -->
+  <div class="app-main">
+    <!-- Barra superior clara (68px) -->
+    <header class="app-header">
+      <div class="header-left">
+        <button type="button" id="btn-toggle-nav" class="btn-icon-plain" title="Recolher ou expandir menu" aria-label="Recolher ou expandir menu"></button>
+        <div class="topbar-titles">
+          <div id="topbar-title" class="topbar-title">Detalhamento</div>
+          <div class="topbar-subtitle">Cliente: <span id="project-badge" title="Projeto aberto">Sem projeto</span></div>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <span id="status-pill" class="status-pill">Inicializando...</span>
+        <button type="button" id="btn-exportar-pdf" class="btn-primary" title="Exportar PDF das pranchas marcadas">Exportar PDF (0)</button>
+        <span class="online-dot" title="Servidor local conectado" aria-hidden="true"></span>
+      </div>
+    </header>
+
+    <!-- Conteúdo principal Detalhamento -->
+    <div class="detalhamento-view" id="detalhamento-view">
+      <div class="det-container">
+        <!-- Cabeçalho da página centralizado -->
+        <section class="page-hero">
+          <div class="hero-copy">
+            <div class="hero-eyebrow">DETALHAMENTO DE PROJETO</div>
+            <h1 class="hero-title">Pranchas e Cotas</h1>
+            <p class="hero-sub">Organize as vistas por ambiente, edite medidas vetoriais e exporte o PDF técnico selecionado.</p>
+          </div>
+          <div class="hero-actions">
+            <button type="button" id="btn-hero-new-sheet" class="btn-primary" title="Criar nova prancha em branco">Nova prancha</button>
+          </div>
+        </section>
+
+        <!-- Barra de ferramentas compacta -->
+        <div class="toolbar">
+    <div class="tb-group">
+      <span class="tb-label">Ferramentas</span>
+      <button id="btn-mode-select" class="icon-btn active-tool" title="Selecionar e mover (V)">Selecionar</button>
+      <button id="btn-mode-cota" class="icon-btn" title="Nova Cota (C)">Cota</button>
+      <button id="btn-mode-chamada" class="icon-btn" title="Nova Chamada (T)">Chamada</button>
+    </div>
+
+    <div class="tb-group">
+      <span class="tb-label">Editar</span>
+      <button id="btn-dup-item" class="icon-btn" title="Duplicar elemento selecionado (Ctrl+D)">Duplicar</button>
+      <button id="btn-del-item" class="icon-btn btn-danger-soft" title="Excluir selecionado (Del)">Excluir</button>
+      <button id="btn-undo" class="icon-btn" title="Desfazer (Ctrl+Z)">Desfazer</button>
+      <button id="btn-redo" class="icon-btn" title="Refazer (Ctrl+Y)">Refazer</button>
+    </div>
+
+    <div class="tb-group">
+      <span class="tb-label">Inserir</span>
+      <button id="btn-add-png" class="icon-btn" title="Importar imagem PNG (LED, detalhes, ícones)">Importar PNG</button>
+      <button id="btn-swap-bg" class="icon-btn" title="Trocar imagem de fundo (mantém travada)">Trocar Fundo</button>
+      <button id="btn-swap-logo" class="icon-btn" title="Trocar logo do carimbo">Trocar Logo</button>
+    </div>
+
+    <div class="tb-group">
+      <span class="tb-label">Prancha</span>
+      <button id="btn-new-sheet" class="icon-btn" title="Nova prancha em branco">Nova</button>
+      <button id="btn-dup-sheet" class="icon-btn" title="Duplicar prancha atual">Duplicar</button>
+      <button id="btn-del-sheet" class="icon-btn btn-danger-soft" title="Excluir prancha atual">Excluir</button>
+    </div>
+  </div>
+
+  <!-- Área de trabalho em 3 colunas -->
+  <div class="workspace">
+    <!-- Lateral esquerda: pranchas -->
+    <aside class="sidebar-left" id="sidebar-left">
+      <div class="sidebar-top-bar">
+        <span class="sidebar-top-title">Pranchas</span>
+        <button id="btn-collapse-left" class="xs" title="Recolher/Expandir barra lateral"></button>
+      </div>
+
+      <div class="sidebar-head-controls">
+        <div class="search-wrap">
+          <span id="search-icon-slot"></span>
+          <input type="text" id="inp-search-sheet" placeholder="Buscar prancha ou ambiente...">
+        </div>
+        <div class="sel-row">
+          <span class="sel-count" id="sel-count-label">0 / 0 no PDF</span>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button id="btn-sel-all" class="xs" title="Marcar todas as pranchas">Todas</button>
+            <button id="btn-sel-none" class="xs" title="Desmarcar todas as pranchas">Nenhuma</button>
+            <div class="view-toggle" title="Modo de visualização">
+              <button id="btn-view-cards" class="active" title="Miniaturas grandes"></button>
+              <button id="btn-view-compact" title="Lista compacta"></button>
+            </div>
+          </div>
+        </div>
+        <div class="sel-row">
+          <button id="btn-filter-marked" class="xs active" style="width:100%;" title="Oculta pranchas desmarcadas da lista lateral">Mostrar só marcadas</button>
+        </div>
+      </div>
+
+      <div class="sidebar-body" id="thumb-list"></div>
+    </aside>
+
+    <div class="sidebar-resizer" id="sidebar-resizer" title="Arraste para redimensionar"></div>
+
+    <div class="workspace-right-col">
+      <!-- Palco central -->
+      <main class="stage-wrap">
+      <div class="stage-viewport" id="stage-viewport">
+        <div id="empty-preview-msg" class="empty-preview" style="display:none;">
+          <div class="empty-preview-title">Nenhuma prancha selecionada</div>
+          <div class="empty-preview-sub">Marque pelo menos uma caixinha na barra lateral esquerda para visualizar e exportar em PDF.</div>
+        </div>
+        <div class="sheet-frame" id="sheet-frame">
+          <svg id="sheet-svg" viewBox="0 0 297 210" xmlns="http://www.w3.org/2000/svg">
+            <rect x="0" y="0" width="297" height="210" fill="#ffffff"></rect>
+            <g id="layer-fundo"></g>
+            <g id="layer-overlays-below"></g>
+            <g id="layer-cotas"></g>
+            <g id="layer-chamadas"></g>
+            <g id="layer-overlays-above"></g>
+            <g id="layer-carimbo"></g>
+            <g id="layer-handles"></g>
+            <g id="layer-preview"></g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Popover inicial discreto (fechável) -->
+      <div class="tip-popover" id="tip-popover">
+        <div class="tip-popover-head">
+          <span>Dicas rápidas</span>
+          <button id="btn-close-tip" class="xs" title="Fechar dica">Fechar</button>
+        </div>
+        <ul>
+          <li>Arraste o meio ou número para mover a cota; arraste as pontas para esticar (<b>Shift</b> trava H/V).</li>
+          <li><b>Duplo clique</b> edita medidas e chamadas na hora.</li>
+          <li><b>Ctrl+C / Ctrl+V</b> copia e cola elementos entre pranchas.</li>
+          <li><b>Espaço + arrastar</b> ou botão do meio navega; <b>Ctrl + roda</b> dá zoom no cursor.</li>
+        </ul>
+        <div class="tip-popover-foot">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="chk-hide-tip"> Não mostrar novamente
+          </label>
+        </div>
+      </div>
+
+      <!-- Zoom flutuante -->
+      <div class="zoom-float">
+        <button id="btn-zoom-out" class="xs" title="Diminuir zoom (−)"></button>
+        <span id="zoom-label">100%</span>
+        <button id="btn-zoom-in" class="xs" title="Aumentar zoom (+)"></button>
+        <button id="btn-zoom-fit" class="xs" title="Ajustar à tela">Ajustar</button>
+        <button id="btn-zoom-100" class="xs" title="Zoom 100%">100%</button>
+      </div>
+    </main>
+
+    <!-- Lateral direita: acordeão de propriedades -->
+    <aside class="sidebar-right" id="sidebar-right">
+      <div class="accordion" data-acc="elemento">
+        <div class="accordion-head">
+          <span id="el-sec-title">Elemento</span>
+          <span class="acc-chev"></span>
+        </div>
+        <div class="accordion-body" id="el-props-body"></div>
+      </div>
+
+      <div class="accordion" data-acc="overlays">
+        <div class="accordion-head">
+          <span>Imagens PNG <span id="ov-count-badge">(0)</span></span>
+          <span class="acc-chev"></span>
+        </div>
+        <div class="accordion-body">
+          <div style="display:flex;justify-content:flex-end;">
+            <button id="btn-add-png-panel" class="xs">+ Importar PNG</button>
+          </div>
+          <div id="overlays-list" style="display:flex;flex-direction:column;gap:5px;"></div>
+        </div>
+      </div>
+
+      <div class="accordion" data-acc="prancha">
+        <div class="accordion-head">
+          <span>Prancha e Carimbo</span>
+          <span class="acc-chev"></span>
+        </div>
+        <div class="accordion-body">
+          <label class="fld">
+            Título da prancha (barra lateral)
+            <input type="text" id="inp-titulo">
+          </label>
+          <label class="fld">
+            Cliente (carimbo)
+            <input type="text" id="inp-cliente">
+          </label>
+          <label class="fld">
+            Ambiente (carimbo)
+            <input type="text" id="inp-ambiente">
+          </label>
+          <label class="fld">
+            OBS (carimbo)
+            <textarea id="inp-obs"></textarea>
+          </label>
+          <div class="stack-btns">
+            <button id="btn-batch-obs" class="xs">Aplicar OBS a todo o ambiente</button>
+            <button id="btn-batch-cli" class="xs">Aplicar cliente a todas as pranchas</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="accordion" data-acc="estilo">
+        <div class="accordion-head">
+          <span>Estilo do Carimbo</span>
+          <span class="acc-chev"></span>
+        </div>
+        <div class="accordion-body">
+          <label class="fld">
+            Fonte do carimbo
+            <select id="inp-carimbo-font">
+              <option value="Arial">Arial</option>
+              <option value="Calibri">Calibri</option>
+              <option value="Segoe UI">Segoe UI</option>
+              <option value="Roboto">Roboto</option>
+              <option value="Helvetica">Helvetica</option>
+            </select>
+          </label>
+          <div class="row2">
+            <label class="fld">
+              <span class="scrub-label" data-scrub-target="inp-carimbo-info-pt">Cliente / Amb.</span>
+              <div class="input-unit">
+                <input type="number" id="inp-carimbo-info-pt" step="0.5" min="6" max="18">
+                <span class="unit">pt</span>
+              </div>
+            </label>
+            <label class="fld">
+              <span class="scrub-label" data-scrub-target="inp-carimbo-obs-pt">Tam. OBS</span>
+              <div class="input-unit">
+                <input type="number" id="inp-carimbo-obs-pt" step="0.5" min="6" max="16">
+                <span class="unit">pt</span>
+              </div>
+            </label>
+          </div>
+          <button id="btn-batch-style" class="xs">Aplicar estilo em todas as pranchas</button>
+          <label class="fld">
+            Fundo do bloco da logo
+            <input type="color" id="inp-logo-bg" style="height:28px;padding:2px;">
+          </label>
+        </div>
+      </div>
+      </aside>
+    </div>
+  </div>
+  </div> <!-- /.det-container -->
+
+  <!-- Barra de status -->
+  <footer class="statusbar">
+    <div class="sb-left">
+      <span class="sb-item" id="sb-tool">Ferramenta: Selecionar</span>
+      <span class="sb-sep"></span>
+      <span class="sb-item" id="sb-coords">X: 0,0 mm  Y: 0,0 mm</span>
+      <span class="sb-sep"></span>
+      <span class="sb-item" id="sb-sel">Nenhum elemento selecionado</span>
+    </div>
+    <div class="sb-right">
+      <span class="sb-item" id="sb-hint">Duplo clique edita • PageUp/PageDown troca prancha</span>
+      <span class="sb-sep"></span>
+      <span class="sb-item" id="sb-zoom">100%</span>
+      <span class="sb-sep"></span>
+      <span class="sb-item" id="sb-page">Prancha 0 de 0</span>
+    </div>
+  </footer>
+  </div> <!-- /.detalhamento-view -->
+
+  <!-- Aba Orçamento -->
+  <section id="view-orcamento" class="doc-workspace hidden" aria-label="Orçamento"></section>
+
+  <!-- Aba Contrato -->
+  <section id="view-contrato" class="doc-workspace hidden" aria-label="Contrato"></section>
+  </div> <!-- /.app-main -->
+</div> <!-- /.app-shell -->
+
+<!-- Modal de Configurações -->
+<div class="modal-backdrop" id="modal-config">
+  <div class="modal-box modal-xl">
+    <div class="modal-head-row">
+      <div class="modal-title">Configurações do Sistema</div>
+      <button type="button" class="btn-outline btn-sm" id="btn-cfg-close-x">Fechar</button>
+    </div>
+    <div class="cfg-tabs" id="cfg-tabs">
+      <button type="button" class="cfg-tab active" data-cfg-pane="empresa">Empresa e Conta</button>
+      <button type="button" class="cfg-tab" data-cfg-pane="drive">Google Drive e Pedido</button>
+      <button type="button" class="cfg-tab" data-cfg-pane="padroes">OBS Orçamento &amp; Cláusulas Contrato</button>
+    </div>
+    <div class="cfg-body" id="cfg-body"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-outline" id="btn-cfg-cancel">Cancelar</button>
+      <button type="button" class="btn-primary" id="btn-cfg-save">Salvar Configurações</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Resultado de Documento (Orçamento / Contrato) -->
+<div class="modal-backdrop" id="modal-doc-result">
+  <div class="modal-box modal-lg">
+    <div class="modal-title" id="modal-doc-title">Documento gerado</div>
+    <div class="modal-msg" id="modal-doc-msg"></div>
+    <div class="modal-actions" id="modal-doc-actions"></div>
+  </div>
+</div>
+
+<!-- Modal de confirmação -->
+<div class="modal-backdrop" id="modal-confirm">
+  <div class="modal-box">
+    <div class="modal-title" id="modal-confirm-title">Confirmar ação</div>
+    <div class="modal-msg" id="modal-confirm-msg"></div>
+    <div class="modal-actions">
+      <button id="btn-modal-cancel" class="btn-outline">Cancelar</button>
+      <button id="btn-modal-ok" class="btn-primary">Confirmar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal de progresso de exportação PDF -->
+<div class="modal-backdrop" id="modal-pdf">
+  <div class="modal-box">
+    <div class="modal-title" id="modal-pdf-title">Exportando PDF</div>
+    <div class="modal-msg" id="modal-pdf-msg">Preparando exportação...</div>
+    <div class="progress-track">
+      <div class="progress-fill" id="modal-pdf-bar"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="btn-pdf-open" class="btn-outline" style="display:none;">Abrir PDF</button>
+      <button id="btn-pdf-folder" class="btn-outline" style="display:none;">Abrir pasta</button>
+      <button id="btn-pdf-drive-folder" class="btn-outline" style="display:none;">Abrir pasta do Drive</button>
+      <button id="btn-pdf-download" class="btn-outline" style="display:none;">Baixar PDF novamente</button>
+      <button id="btn-pdf-close" class="btn-primary">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Editor inline sobre SVG -->
+<div class="inline-editor" id="inline-editor"></div>
+<div class="toast-container" id="toast-container"></div>
+<div id="print-root"></div>
+
+<!-- Inputs ocultos -->
+<input type="file" id="file-json" accept=".json" style="display:none">
+<input type="file" id="file-bg" accept="image/png,image/jpeg,image/webp" style="display:none">
+<input type="file" id="file-overlay" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
+<input type="file" id="file-logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none">
+
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

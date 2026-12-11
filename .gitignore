@@ -1,0 +1,13 @@
+# Caches e arquivos temporários Python/Editor
+_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.bak
+
+# Estado e caminhos locais da máquina Windows
+ultimo_projeto.txt
+
+# Dados reais da empresa, conta bancária, PIX e logo (use config.example.json como base)
+config.json
+logo_empresa.png

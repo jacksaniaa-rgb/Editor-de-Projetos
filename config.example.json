@@ -1,0 +1,69 @@
+{
+  "empresa": {
+    "nomeFantasia": "Sua Marcenaria",
+    "razaoSocial": "Sua Marcenaria Ltda",
+    "cnpj": "00.000.000/0001-00",
+    "endereco": "Rua Exemplo, 100",
+    "bairro": "Centro",
+    "cidade": "Sua Cidade",
+    "uf": "UF",
+    "cidadeEstadoBanner": "Sua Cidade-Estado",
+    "telefone": "(00) 00000-0000",
+    "logoPadrao": "logo_empresa.png"
+  },
+  "conta": {
+    "banco": "000-BANCO EXEMPLO",
+    "agencia": "0000",
+    "conta": "00000-0",
+    "razaoSocial": "Sua Marcenaria Ltda",
+    "cnpj": "00.000.000/0001-00",
+    "pix": "PIX CNPJ (00.000.000/0001-00)"
+  },
+  "drive": {
+    "pastaBase": "",
+    "copiarAutomaticamente": false,
+    "subpastaAno": true
+  },
+  "numeracao": {
+    "ultimoPedido": 0
+  },
+  "orcamentoPadrao": {
+    "validadeDias": 7,
+    "obsItens": [
+      { "ativo": true, "texto": "Corrediça invisível" },
+      { "ativo": true, "texto": "Todas as portas de giro com dobradiça com sistema anti-impacto (amortecedor)" },
+      { "ativo": true, "texto": "Pistão à gás" },
+      { "ativo": true, "texto": "Rodapé independente do armário feito em Compensado Naval (resistente a água)" },
+      { "ativo": true, "texto": "Sistema de portas de correr com freio" },
+      { "ativo": true, "texto": "Portas de Vidro" },
+      { "ativo": true, "texto": "Armário de Guarda roupa com altura de 2,68" },
+      { "ativo": true, "texto": "Profundidade de guarda roupa de 60cm portas de abrir e 67cm portas de correr" },
+      { "ativo": true, "texto": "Armário de cozinha e banheiros com profundidade de 58cm" },
+      { "ativo": true, "texto": "Garantia de 05 anos para produtos fornecidos e fabricados em MDF (sem mal uso)" },
+      { "ativo": true, "texto": "Garantia de 01 ano nas ferragens e demais materiais utilizados de fabricação de terceiros (Corrediça, dobradiças, puxadores)" }
+    ]
+  },
+  "contratoPadrao": {
+    "localAssinatura": "Sua Cidade - UF",
+    "clausulas": [
+      { "letra": "a", "ativa": true, "texto": "A loja não se responsabiliza pela instalação de eletrodomésticos e hidráulicos ou elétricos e nem por algum tipo de modificação no local da montagem." },
+      { "letra": "b", "ativa": true, "texto": "O comprador se responsabiliza pelas medidas quando não houver conferência no local." },
+      { "letra": "c", "ativa": true, "texto": "A falta de apresentação pelo cliente da planta hidráulica do local de montagem, isenta a loja de responsabilidade no caso de perfuração de canos de água e suas consequências." },
+      { "letra": "d", "ativa": true, "texto": "Havendo desistência da compra haverá a multa de 10% do valor da compra." },
+      { "letra": "e", "ativa": true, "texto": "A condição de pagamento está descrita no verso deste documento." },
+      { "letra": "f", "ativa": true, "texto": "O pedido será entregue conforme projeto em anexo." },
+      { "letra": "g", "ativa": true, "texto": "Portas de vidro serão conferidas as medidas no local após a montagem dos móveis, tendo um prazo de mais 30 dias para instalação das mesmas." },
+      { "letra": "h", "ativa": true, "texto": "Em caso de assistência de mercadoria a loja pede prazo de trinta dias úteis para resolver, por não ter mercadoria no estoque." },
+      { "letra": "i", "ativa": true, "texto": "A garantia é de cinco anos sobre defeito de fabricação, desde que não sejam constatados mal-uso, umidade, vazamentos, exposição ao calor excessivo, ferrugem, cupins e pragas em geral, desgaste normal decorrente ao uso, falta de manutenção e limpeza, produtos de limpeza não recomendados, excesso de peso e alterações sobre o projeto original." },
+      { "letra": "j", "ativa": true, "texto": "Garantia sobre as ferragens tais como: corrediças, dobradiças e puxadores, é de um ano dada pelas fábricas dos mesmos." },
+      { "letra": "k", "ativa": true, "texto": "Autorizo a cessão parcial ou integral do crédito nas vendas a prazo. O crédito será sujeito a aprovação da financeira." },
+      { "letra": "l", "ativa": true, "texto": "Granitos, espelhos, iluminação, eletrodomésticos, eletrônicos e decoração somente ilustrativos." },
+      { "letra": "m", "ativa": true, "texto": "Caso seja concordado o pagamento à vista com uma porcentagem para a entrega dos móveis, ambas as partes estipularão a data da mesma sendo que se houver atraso da obra impedindo a instalação do produto o contratante fica responsável pelo pagamento da parcela na data prevista." },
+      { "letra": "n", "ativa": true, "texto": "Corrediça Invisível" },
+      { "letra": "o", "ativa": true, "texto": "Dobradiças com amortecimento" },
+      { "letra": "p", "ativa": true, "texto": "Pistão à gás" },
+      { "letra": "q", "ativa": true, "texto": "Caso haja alteração no projeto após o fechamento um novo prazo se inicia a partir da data da alteração." },
+      { "letra": "r", "ativa": true, "texto": "Em caso de alteração após a produção do projeto um custo deverá ser cobrado mediante a reformulação do mesmo." }
+    ]
+  }
+}
