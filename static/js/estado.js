@@ -1,8 +1,11 @@
 /* Estado central do Editor de Detalhamento, Undo/Redo e preferências em localStorage */
 
+export const DEFAULT_NAV_ORDER = ["apresentacao", "orcamento", "contrato", "detalhamento"];
+
 const LS_KEYS = {
   theme: "ed_theme",
   navCollapsed: "ed_nav_collapsed",
+  navTabOrder: "ed_nav_tab_order",
   sidebarW: "ed_sidebar_w",
   sidebarCollapsed: "ed_sidebar_collapsed",
   sidebarView: "ed_sidebar_view",
@@ -22,6 +25,8 @@ function readJsonLS(key, fallback) {
 
 export const state = {
   serverMode: false,
+  hasProject: false,
+  projectPath: "",
   projeto: {
     schemaVersion: "1.0",
     app: "Editor de Detalhamento",
@@ -34,7 +39,7 @@ export const state = {
   selectedItem: null, // { type: 'cota'|'chamada'|'overlay', id: string }
   hoveredCotaId: null,
   clipboardItem: null,
-  activeTab: "detalhamento", // 'detalhamento' | 'orcamento' | 'contrato'
+  activeTab: "clientes", // 'clientes' | 'apresentacao' | 'orcamento' | 'contrato' | 'detalhamento'
   config: null,
   toolMode: "select", // 'select' | 'cota' | 'chamada'
   zoomLevel: 1.0,
@@ -45,6 +50,7 @@ export const state = {
   // Preferências de UI (layout claro editorial fixo por padrão)
   theme: "light",
   navCollapsed: localStorage.getItem(LS_KEYS.navCollapsed) === "1",
+  navTabOrder: readJsonLS(LS_KEYS.navTabOrder, DEFAULT_NAV_ORDER),
   sidebarW: Number(localStorage.getItem(LS_KEYS.sidebarW) || 308),
   sidebarCollapsed: localStorage.getItem(LS_KEYS.sidebarCollapsed) === "1",
   sidebarView: localStorage.getItem(LS_KEYS.sidebarView) || "cards", // 'cards' | 'compact'

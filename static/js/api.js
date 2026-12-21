@@ -7,7 +7,8 @@ export function resolveImgUrl(src, mode = "display") {
   if (!src) return "";
   if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("http")) return src;
   if (state.serverMode) {
-    return `/api/imagem?src=${encodeURIComponent(src)}&mode=${mode}`;
+    const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
+    return `/api/imagem?src=${encodeURIComponent(src)}&mode=${mode}${pd}`;
   }
   return src;
 }
@@ -16,7 +17,8 @@ export function resolveThumbUrl(src) {
   if (!src) return "";
   if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("http")) return src;
   if (state.serverMode) {
-    return `/api/thumb?src=${encodeURIComponent(src)}`;
+    const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
+    return `/api/thumb?src=${encodeURIComponent(src)}${pd}`;
   }
   return src;
 }
@@ -24,23 +26,31 @@ export function resolveThumbUrl(src) {
 export async function checkServerAndLoad() {
   try {
     const resp = await fetch("/api/status");
-    if (!resp.ok) return false;
+    if (!resp.ok) return "offline";
     const st = await resp.json();
-    if (!st.ok) return false;
+    if (!st.ok) return "offline";
     state.serverMode = true;
-    if (st.projetoAtual) {
-      const pr = await fetch("/api/projeto");
+    const urlProj = new URLSearchParams(window.location.search).get("projeto");
+    if (urlProj) {
+      const pr = await fetch(`/api/projeto?path=${encodeURIComponent(urlProj)}`);
       const pj = await pr.json();
       if (pj.ok && pj.projeto) {
         state.projeto = pj.projeto;
+        state.projectPath = pj.path || urlProj;
+        if (!state.projeto.pastaProjeto && state.projectPath) {
+          state.projeto.pastaProjeto = state.projectPath.replace(/[\\/][^\\/]+$/, "");
+        }
+        state.hasProject = true;
         setDirty(false);
-        return true;
+        return "project";
       }
     }
-    return true;
+    state.hasProject = false;
+    state.projectPath = "";
+    return "home";
   } catch {
     state.serverMode = false;
-    return false;
+    return "offline";
   }
 }
 
@@ -67,7 +77,11 @@ export async function uploadOrInlineAsset(file) {
     const resp = await fetch("/api/upload-asset", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name, dataUrl })
+      body: JSON.stringify({
+        filename: file.name,
+        dataUrl,
+        projectDir: state.projeto?.pastaProjeto || ""
+      })
     });
     const j = await resp.json();
     if (j.ok) return { src: j.src, w: j.w, h: j.h };
@@ -81,17 +95,25 @@ export function makeFitForAsset(asset) {
 }
 
 export async function salvarProjeto() {
+  if (!state.hasProject && state.serverMode) {
+    emit("toast", { msg: "Abra ou crie um cliente antes de salvar.", type: "warn" });
+    return;
+  }
   if (state.serverMode) {
     setSaving(true);
     try {
       const resp = await fetch("/api/salvar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projeto: state.projeto })
+        body: JSON.stringify({
+          projeto: state.projeto,
+          projectPath: state.projectPath || ""
+        })
       });
       const j = await resp.json();
       setSaving(false);
       if (j.ok) {
+        if (j.path) state.projectPath = j.path;
         setDirty(false);
         emit("toast", { msg: "Projeto salvo em " + j.path, type: "ok" });
         return;
@@ -125,7 +147,10 @@ export async function abrirCaminhoNoSistema(path = "") {
     const resp = await fetch("/api/abrir-pasta", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(path ? { path } : {})
+      body: JSON.stringify({
+        path: path || "",
+        projectDir: state.projeto?.pastaProjeto || ""
+      })
     });
     const j = await resp.json();
     if (!j.ok) emit("toast", { msg: j.error || "Não foi possível abrir o local.", type: "err" });
@@ -140,7 +165,7 @@ export async function abrirPastaProjeto() {
 
 let silentSaveTimer = null;
 export function salvarProjetoSilencioso() {
-  if (!state.serverMode) return;
+  if (!state.serverMode || !state.hasProject) return;
   clearTimeout(silentSaveTimer);
   silentSaveTimer = setTimeout(async () => {
     try {
@@ -148,11 +173,15 @@ export function salvarProjetoSilencioso() {
       const resp = await fetch("/api/salvar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projeto: state.projeto })
+        body: JSON.stringify({
+          projeto: state.projeto,
+          projectPath: state.projectPath || ""
+        })
       });
       const j = await resp.json();
       setSaving(false);
       if (j.ok) {
+        if (j.path) state.projectPath = j.path;
         setDirty(false);
       }
     } catch {
@@ -278,6 +307,97 @@ export async function gerarContratoAPI(projeto, formato) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projeto, formato })
+  });
+  return resp.json();
+}
+
+export async function listarRendersProjetoAPI() {
+  const pd = state.projeto?.pastaProjeto ? `?projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
+  const resp = await fetch(`/api/renders-projeto${pd}`);
+  return resp.json();
+}
+
+export async function gerarApresentacaoAPI(projeto, formato) {
+  const resp = await fetch("/api/gerar-apresentacao", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projeto, formato })
+  });
+  return resp.json();
+}
+
+export async function listarProjetosRecentesAPI() {
+  const resp = await fetch("/api/projetos-recentes");
+  return resp.json();
+}
+
+export async function abrirProjetoPorCaminhoAPI(path) {
+  const resp = await fetch(`/api/projeto?path=${encodeURIComponent(path)}`);
+  return resp.json();
+}
+
+export async function criarNovoProjetoAPI(cliente, pastaProjeto) {
+  const resp = await fetch("/api/novo-projeto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cliente, pastaProjeto })
+  });
+  return resp.json();
+}
+
+export async function removerProjetoRecenteAPI(path) {
+  const resp = await fetch("/api/remover-recente", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path })
+  });
+  return resp.json();
+}
+
+export async function escolherPastaAPI(initialDir = "", title = "Selecionar pasta") {
+  const resp = await fetch("/api/escolher-pasta", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ initialDir, title })
+  });
+  return resp.json();
+}
+
+export async function escolherArquivoAPI(initialDir = "", title = "Selecionar arquivo", filetypes = null) {
+  const resp = await fetch("/api/escolher-arquivo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ initialDir, title, filetypes })
+  });
+  return resp.json();
+}
+
+export async function importarPromobAPI(payload) {
+  const resp = await fetch("/api/importar-promob", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  return resp.json();
+}
+
+export async function gerarOrcamentoIaAPI(projeto) {
+  const resp = await fetch("/api/orcamento-ia", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projeto,
+      projectDir: projeto?.pastaProjeto || ""
+    })
+  });
+  return resp.json();
+}
+
+export async function testarIaAPI(apiKey, modelo) {
+  const resp = await fetch("/api/testar-ia", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiKey, modelo })
   });
   return resp.json();
 }

@@ -164,14 +164,17 @@ export function renderStage() {
   const frame = document.getElementById("sheet-frame");
   const emptyMsg = document.getElementById("empty-preview-msg");
   const zoomFloat = document.querySelector(".zoom-float");
+  const tipPop = document.getElementById("tip-popover");
 
   if (!p) {
     if (frame) frame.style.display = "none";
     if (emptyMsg) emptyMsg.style.display = "flex";
     if (zoomFloat) zoomFloat.style.display = "none";
+    if (tipPop) tipPop.style.display = "none";
     return;
   }
 
+  if (tipPop) tipPop.style.display = "";
   if (frame) frame.style.display = "block";
   if (emptyMsg) emptyMsg.style.display = "none";
   if (zoomFloat) zoomFloat.style.display = "inline-flex";

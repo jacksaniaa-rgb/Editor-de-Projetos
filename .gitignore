@@ -7,6 +7,10 @@ __pycache__/
 
 # Estado e caminhos locais da máquina Windows
 ultimo_projeto.txt
+projetos_recentes.json
+
+# Referência visual local (prints privados de cliente)
+referencia-canva/
 
 # Dados reais da empresa, conta bancária, PIX e logo (use config.example.json como base)
 config.json

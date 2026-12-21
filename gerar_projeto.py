@@ -338,8 +338,28 @@ def sav_has_ambient3d(path: Path) -> str | None:
 def localizar_sav(pasta_cliente: Path, explicit_sav: str | None = None) -> tuple[Path | None, str | None]:
     if explicit_sav:
         p = Path(explicit_sav)
-        entry = sav_has_ambient3d(p) if p.exists() else None
-        return (p, entry) if entry else (None, None)
+        if not p.exists():
+            raise ValueError(f"Arquivo do Promob não encontrado: {p}")
+        entry = sav_has_ambient3d(p)
+        if entry:
+            return p, entry
+        if p.suffix.lower() == ".promob":
+            procad_root = Path(r"C:\ProgramData\Procad")
+            pref = norm_text(p.stem)[:7]
+            if procad_root.exists() and pref:
+                savs = []
+                for sav_file in procad_root.glob("**/Connect/tempSav/**/*.sav"):
+                    e2 = sav_has_ambient3d(sav_file)
+                    if e2 and pref in norm_text(str(sav_file)):
+                        savs.append((sav_file.stat().st_mtime, sav_file.stat().st_size, sav_file, e2))
+                if savs:
+                    savs.sort(reverse=True)
+                    _, _, best_p, best_e = savs[0]
+                    return best_p, best_e
+        raise ValueError(
+            "O arquivo do Promob selecionado não possui XML .ambient3d legível "
+            "(dica: selecione o arquivo .sav exportado em Connect\\tempSav se o .promob for apenas um atalho)."
+        )
 
     # 1) Procurar .sav locais e atalhos .promob na pasta do cliente
     promob_hints = []
@@ -1277,15 +1297,46 @@ def gerar_projeto(
     prints_arg: str | None = None,
     logo_arg: str | None = None,
     saida_arg: str | None = None,
-) -> Path:
+    orcamento_itens: list[dict] | None = None,
+    cliente_override: str | None = None,
+    salvar_em_disco: bool = True,
+    retornar_projeto: bool = False,
+):
     pasta_cliente = pasta_cliente.resolve()
     contrato_path = localizar_contrato(pasta_cliente, contrato_arg)
     contrato_info = extrair_contrato(contrato_path, pasta_cliente)
+
+    if cliente_override and str(cliente_override).strip():
+        contrato_info["cliente"] = str(cliente_override).strip()
+        if not contrato_path:
+            contrato_info["condicoes_gerais"] = f"OBS: Projeto 100% MDF — {contrato_info['cliente']}."
+
+    if orcamento_itens:
+        for item in orcamento_itens:
+            raw_env = str(item.get("ambiente") or item.get("titulo") or "").strip()
+            desc = re.sub(r"\s+", " ", str(item.get("descricao") or "")).strip()
+            if not raw_env or not desc:
+                continue
+            key = canonical_room_key(raw_env)
+            low_d = desc.lower()
+            if low_d.startswith("obs:"):
+                obs_entry = desc
+            elif "100% mdf" in low_d:
+                obs_entry = f"OBS: {desc}"
+            else:
+                obs_entry = f"OBS: {raw_env} 100% MDF: {desc}"
+            if key in contrato_info["ambientes_obs"]:
+                if obs_entry not in contrato_info["ambientes_obs"][key]:
+                    contrato_info["ambientes_obs"][key] = f"{contrato_info['ambientes_obs'][key]} | {obs_entry}"
+            else:
+                contrato_info["ambientes_obs"][key] = obs_entry
 
     sav_path, sav_entry = localizar_sav(pasta_cliente, sav_arg)
     sav_info = extrair_promob_sav(sav_path, sav_entry)
 
     prints_dir, print_files = localizar_prints(pasta_cliente, prints_arg)
+    if retornar_projeto and not print_files:
+        raise ValueError(f"Nenhuma imagem (.png/.jpg) encontrada na pasta de prints: {prints_dir}")
     fallback_keys = sav_info.get("areas_ordem", [])
 
     # Logo (opcional, neutra se não fornecida)
@@ -1422,15 +1473,27 @@ def gerar_projeto(
     }
 
     saida_path = Path(saida_arg) if saida_arg else (pasta_cliente / "projeto.json")
-    saida_path.write_text(json.dumps(projeto, ensure_ascii=False, indent=2), encoding="utf-8")
+    if salvar_em_disco:
+        saida_path.write_text(json.dumps(projeto, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(f"Cliente (Contrato): {projeto['cliente']}")
-    print(f"Contrato usado:     {contrato_path}")
-    print(f"SAV Promob usado:   {sav_path}")
-    print(f"Pasta de prints:    {prints_dir} ({len(print_files)} imagens)")
-    print(f"Pranchas geradas:   {len(pranchas)} (separadas por painel+movel: {sorted(split_done_rooms)})")
-    print(f"Projeto salvo em:   {saida_path}")
-    return saida_path
+    resumo = {
+        "pranchasGeradas": len(pranchas),
+        "savUsado": str(sav_path) if sav_path else "",
+        "pastaPrints": str(prints_dir),
+        "totalImagens": len(print_files),
+        "areasSav": sav_info.get("areas_ordem", []),
+        "splitRooms": sorted(split_done_rooms),
+    }
+
+    if not retornar_projeto:
+        print(f"Cliente (Contrato): {projeto['cliente']}")
+        print(f"Contrato usado:     {contrato_path}")
+        print(f"SAV Promob usado:   {sav_path}")
+        print(f"Pasta de prints:    {prints_dir} ({len(print_files)} imagens)")
+        print(f"Pranchas geradas:   {len(pranchas)} (separadas por painel+movel: {sorted(split_done_rooms)})")
+        print(f"Projeto salvo em:   {saida_path}")
+        return saida_path
+    return projeto, resumo
 
 
 def main():

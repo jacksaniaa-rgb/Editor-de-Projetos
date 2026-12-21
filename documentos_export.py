@@ -65,12 +65,23 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "orcamentoPadrao": {
         "validadeDias": 7,
+        "valorLedMetro": 500.0,
+        "multiplicadorVidroPadrao": 2,
         "obsItens": [],
+        "modelosAmbiente": [],
+        "acabamentosFrequentes": [],
     },
     "contratoPadrao": {
         "localAssinatura": "",
         "clausulas": [],
     },
+    "ia": {
+        "provedor": "gemini",
+        "modelo": "gemini-2.5-flash",
+        "apiKey": "",
+        "instrucoesExtras": "",
+    },
+    "tabelaPrecos": [],
 }
 
 

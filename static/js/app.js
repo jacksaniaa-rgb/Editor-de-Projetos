@@ -12,7 +12,9 @@ import {
   initTipPopover, bindScrubLabels, updateHeaderAndStatusBar, updateCursorStatus,
   updateUndoButtons, renderInspector, showToast, openConfirmModal, handlePdfProgress
 } from "./ui.js";
-import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato } from "./documentos.js";
+import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, setActiveTab } from "./documentos.js";
+import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
+import { abrirModalImportarPromob, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
 
 function renderAll() {
   renderStage();
@@ -56,9 +58,14 @@ function wireToolbarAndInputs() {
   // Header & Menu Lateral
   const btnTheme = document.getElementById("btn-theme");
   if (btnTheme) btnTheme.onclick = () => applyTheme(state.theme === "dark" ? "light" : "dark");
+  document.getElementById("btn-meus-clientes").onclick = () => fecharProjetoParaHome();
   document.getElementById("btn-abrir").onclick = () => document.getElementById("file-json").click();
   document.getElementById("btn-salvar").onclick = () => salvarProjeto();
   document.getElementById("btn-exportar-pdf").onclick = () => exportarPdfComProgresso(buildOfflinePrintPages);
+  const btnImportPromob = document.getElementById("btn-importar-promob");
+  if (btnImportPromob) btnImportPromob.onclick = () => abrirModalImportarPromob();
+  const btnEmptyPromob = document.getElementById("btn-empty-importar-promob");
+  if (btnEmptyPromob) btnEmptyPromob.onclick = () => abrirModalImportarPromob();
   const btnHeroNew = document.getElementById("btn-hero-new-sheet");
   if (btnHeroNew) btnHeroNew.onclick = novaPrancha;
 
@@ -188,15 +195,23 @@ function wireToolbarAndInputs() {
     try {
       const text = await file.text();
       state.projeto = JSON.parse(text);
+      state.projectPath = "";
+      state.hasProject = true;
       state.activePranchaIdx = 0;
       state.selectedItem = null;
       state.undoStack = [];
       state.redoStack = [];
+      resetApresentacaoCache();
       setDirty(false);
+      atualizarTituloPagina();
       ensureDocStructures();
+      syncOnlyMarkedState();
+      ensureActivePranchaIsMarked();
       renderAll();
-      if (state.activeTab === "orcamento") renderOrcamento();
+      if (state.activeTab === "clientes") setActiveTab(state.projeto.pranchas?.length ? "detalhamento" : "apresentacao");
+      else if (state.activeTab === "orcamento") renderOrcamento();
       else if (state.activeTab === "contrato") renderContrato();
+      else if (state.activeTab === "apresentacao") renderApresentacao();
       showToast({ msg: `Projeto "${state.projeto.cliente || file.name}" carregado.`, type: "ok" });
     } catch (err) {
       showToast({ msg: "Erro ao ler JSON: " + err.message, type: "err" });
@@ -319,8 +334,22 @@ async function init() {
   setupStageInteractions();
   applyZoom();
 
-  const loaded = await checkServerAndLoad();
-  if (!loaded && !state.projeto.pranchas.length) {
+  const loadRes = await checkServerAndLoad();
+  await initDocumentos();
+
+  if (loadRes === "home") {
+    state.undoStack = [];
+    state.redoStack = [];
+    state.activePranchaIdx = -1;
+    setDirty(false);
+    atualizarTituloPagina();
+    updateHeaderAndStatusBar();
+    setActiveTab("clientes");
+    return;
+  }
+
+  if (loadRes === "offline" && !state.projeto.pranchas.length) {
+    state.hasProject = true;
     state.projeto.pranchas.push({
       id: uid("prancha"),
       titulo: "Ambiente — Nova Prancha",
@@ -339,10 +368,14 @@ async function init() {
   state.redoStack = [];
   syncOnlyMarkedState();
   ensureActivePranchaIsMarked();
-  await initDocumentos();
+  ensureDocStructures();
   setDirty(false);
+  atualizarTituloPagina();
   renderAll();
   fitZoom();
+  if (state.activeTab === "clientes") {
+    setActiveTab(state.projeto.pranchas?.length && !state.projeto.apresentacao ? "detalhamento" : "apresentacao");
+  }
 }
 
 init();

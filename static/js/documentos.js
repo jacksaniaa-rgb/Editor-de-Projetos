@@ -1,8 +1,10 @@
 /* Módulos Orçamento, Contrato (fonte única de itens) e Configurações do Sistema */
 
 import { state, emit, setDirty, savePref } from "./estado.js";
-import { escapeHtml, round2, uid } from "./utils.js";
+import { escapeHtml, iconSvg, round2, uid } from "./utils.js";
 import { openConfirmModal } from "./ui.js";
+import { renderApresentacao } from "./apresentacao.js";
+import { renderClientesHome } from "./clientes.js";
 import {
   abrirCaminhoNoSistema,
   abrirPastaProjeto,
@@ -10,9 +12,11 @@ import {
   criarPastaDriveAPI,
   gerarContratoAPI,
   gerarOrcamentoAPI,
+  gerarOrcamentoIaAPI,
   proximoPedidoAPI,
   salvarConfigAPI,
   salvarProjetoSilencioso,
+  testarIaAPI,
   resolveImgUrl
 } from "./api.js";
 
@@ -184,6 +188,121 @@ function splitTituloEDescricao(item) {
   return { prefix, body: desc };
 }
 
+const FALLBACK_MODELO_ORC = "Armários: corpo 15mm padrão branco, portas e tamponamento 18mm padrão [cor].";
+const CHIPS_DETALHES_ORC = [
+  { label: "+ LED", texto: "com perfil de LED" },
+  { label: "+ Vidro", texto: "portas em vidro incolor" },
+  { label: "+ Espelho", texto: "portas em espelho" },
+  { label: "+ Metalon", texto: "com estrutura em metalon" },
+  { label: "+ Curvo", texto: "com detalhe curvo" },
+  { label: "+ Prat. 30mm", texto: "prateleiras 30mm" },
+  { label: "+ Frisado", texto: "com detalhe frisado" },
+  { label: "+ Cava", texto: "com puxador cava" }
+];
+
+function normTextoSemAcento(t) {
+  return String(t || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[_\-/\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function buscarModeloAmbienteOffline(nomeAmbiente) {
+  const n = normTextoSemAcento(nomeAmbiente);
+  if (!n) return FALLBACK_MODELO_ORC;
+  const modelos = state.config?.orcamentoPadrao?.modelosAmbiente || [];
+  let bestScore = 0;
+  let bestTxt = "";
+  for (const mod of modelos) {
+    const texto = String(mod.texto || "").trim();
+    if (!texto) continue;
+    const pals = String(mod.palavrasChave || mod.titulo || "")
+      .split(/[,;\n]+/)
+      .map(x => normTextoSemAcento(x))
+      .filter(Boolean);
+    for (const p of pals) {
+      if (p && n.includes(p) && p.length > bestScore) {
+        bestScore = p.length;
+        bestTxt = texto;
+      }
+    }
+  }
+  return bestTxt || FALLBACK_MODELO_ORC;
+}
+
+export function puxarAmbientesDaApresentacao(substituirTudo = false) {
+  const paginas = state.projeto.apresentacao?.paginas || [];
+  const mapa = new Map(); // normKey -> bonito
+
+  const embelezarAmbiente = (raw) => {
+    let s = String(raw || "").trim();
+    s = s.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    if (!s) return "";
+    // Converte ALL CAPS ("SALA INTEGRADA", "WC SUITE 1") para capitalização amigável
+    const words = s.toLowerCase().split(/\s+/).map(w => {
+      if (w === "wc" || w === "tv" || w === "led") return w.toUpperCase();
+      if (w === "suite") return "Suíte";
+      if (w === "circulacao") return "Circulação";
+      if (w === "de" || w === "da" || w === "do" || w === "e") return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    });
+    return words.join(" ");
+  };
+
+  for (const pag of paginas) {
+    if (pag.modelo === "capa" || pag.modelo === "encerramento") continue;
+    const faixa = (pag.blocos || []).find(b => b.tipo === "faixa_titulo" && String(b.texto || "").trim());
+    const raw = faixa?.texto || pag.titulo || "";
+    const bonito = embelezarAmbiente(raw);
+    if (!bonito || /^apartamento$/i.test(bonito) || /^novo ambiente$/i.test(bonito)) continue;
+    const key = bonito.toLowerCase();
+    if (!mapa.has(key)) mapa.set(key, bonito);
+  }
+
+  ensureDocStructures();
+  const orc = state.projeto.orcamento;
+  let adicionados = 0;
+  if (substituirTudo) {
+    orc.itens = Array.from(mapa.values()).map(amb => ({
+      id: uid("item"),
+      ambiente: amb,
+      titulo: amb,
+      descricao: buscarModeloAmbienteOffline(amb),
+      valor: "",
+      quantidade: 1
+    }));
+    adicionados = orc.itens.length;
+  } else {
+    const porKey = new Map();
+    for (const it of (orc.itens || [])) {
+      const k = String(it.ambiente || it.titulo || "").trim().toLowerCase();
+      if (k && !porKey.has(k)) porKey.set(k, it);
+    }
+    for (const [key, amb] of mapa.entries()) {
+      const ex = porKey.get(key);
+      if (!ex) {
+        const novo = {
+          id: uid("item"),
+          ambiente: amb,
+          titulo: amb,
+          descricao: buscarModeloAmbienteOffline(amb),
+          valor: "",
+          quantidade: 1
+        };
+        orc.itens.push(novo);
+        porKey.set(key, novo);
+        adicionados++;
+      } else if (!String(ex.descricao || "").trim()) {
+        ex.descricao = buscarModeloAmbienteOffline(amb);
+      }
+    }
+  }
+  return { adicionados, totalUnicos: mapa.size };
+}
+
 export function puxarAmbientesDasPranchas(substituirTudo = false) {
   const pranchas = state.projeto.pranchas || [];
   const mapa = new Map();
@@ -292,6 +411,119 @@ function calcTotalItensOrcamento() {
   return round2(sum);
 }
 
+// =============================================================================
+// Calculadora Interna de Acessórios e Extras (NÃO vaza no PDF/XLSX/Contrato)
+// =============================================================================
+
+const expandedAcessoriosIds = new Set();
+
+function getValorLedMetroPadrao() {
+  const v = parseNumBR(state.config?.orcamentoPadrao?.valorLedMetro);
+  return v > 0 ? v : 500;
+}
+
+function getMultVidroPadrao() {
+  return Number(state.config?.orcamentoPadrao?.multiplicadorVidroPadrao) === 1 ? 1 : 2;
+}
+
+function ensureAcessoriosObj(it) {
+  if (!it.acessorios || typeof it.acessorios !== "object") {
+    it.acessorios = {
+      ledMetros: "",
+      ledValorMetro: null,
+      vidroLiquido: "",
+      vidroMult: getMultVidroPadrao(),
+      metalonValor: "",
+      extras: []
+    };
+  }
+  const ac = it.acessorios;
+  if (!Array.isArray(ac.extras)) ac.extras = [];
+  if (ac.vidroMult !== 1 && ac.vidroMult !== 2) ac.vidroMult = getMultVidroPadrao();
+  if (it.valorMarcenaria === undefined) {
+    it.valorMarcenaria = (it.valor === "" || it.valor === null || it.valor === undefined)
+      ? ""
+      : parseNumBR(it.valor);
+  }
+  return ac;
+}
+
+function calcAcessoriosItem(it) {
+  const ac = it?.acessorios || {};
+  const ledM = Math.max(0, parseNumBR(ac.ledMetros));
+  const hasLedCustom = ac.ledValorMetro !== null && ac.ledValorMetro !== undefined && String(ac.ledValorMetro).trim() !== "";
+  const ledUnit = hasLedCustom ? Math.max(0, parseNumBR(ac.ledValorMetro)) : getValorLedMetroPadrao();
+  const ledTotal = round2(ledM * ledUnit);
+
+  const vidroLiq = Math.max(0, parseNumBR(ac.vidroLiquido));
+  const vidroMult = Number(ac.vidroMult) === 1 ? 1 : 2;
+  const vidroTotal = round2(vidroLiq * vidroMult);
+
+  const metalonTotal = round2(Math.max(0, parseNumBR(ac.metalonValor)));
+
+  const extrasArr = Array.isArray(ac.extras) ? ac.extras : [];
+  let extrasTotal = 0;
+  for (const ex of extrasArr) {
+    extrasTotal += Math.max(0, parseNumBR(ex?.valor));
+  }
+  extrasTotal = round2(extrasTotal);
+
+  const totalAcessorios = round2(ledTotal + vidroTotal + metalonTotal + extrasTotal);
+  const hasAny = totalAcessorios > 0 || ledM > 0 || vidroLiq > 0 || metalonTotal > 0 || extrasArr.length > 0;
+  return {
+    ledM,
+    ledUnit,
+    ledTotal,
+    vidroLiq,
+    vidroMult,
+    vidroTotal,
+    metalonTotal,
+    extrasTotal,
+    totalAcessorios,
+    hasAny
+  };
+}
+
+function recalcularValorItem(it) {
+  const c = calcAcessoriosItem(it);
+  if (it.valorMarcenaria === undefined && !c.hasAny) {
+    const val = parseNumBR(it.valor);
+    return { base: val, ...c, valorFinal: val };
+  }
+  const mdfEmpty = String(it.valorMarcenaria ?? "").trim() === "";
+  const base = Math.max(0, parseNumBR(it.valorMarcenaria));
+  if (mdfEmpty && c.totalAcessorios === 0) {
+    it.valor = "";
+  } else {
+    it.valor = round2(base + c.totalAcessorios);
+  }
+  return { base, ...c, valorFinal: parseNumBR(it.valor) };
+}
+
+function calcResumoInternoOrcamento() {
+  const itens = state.projeto.orcamento?.itens || [];
+  let totalMdf = 0;
+  let totalAcessorios = 0;
+  let totalGeral = 0;
+  let temAcessorios = false;
+  for (const it of itens) {
+    const c = calcAcessoriosItem(it);
+    if (c.totalAcessorios > 0) temAcessorios = true;
+    const base = it.valorMarcenaria !== undefined
+      ? Math.max(0, parseNumBR(it.valorMarcenaria))
+      : Math.max(0, parseNumBR(it.valor) - c.totalAcessorios);
+    totalMdf += base;
+    totalAcessorios += c.totalAcessorios;
+    totalGeral += parseNumBR(it.valor);
+  }
+  return {
+    totalMdf: round2(totalMdf),
+    totalAcessorios: round2(totalAcessorios),
+    totalGeral: round2(totalGeral),
+    temAcessorios
+  };
+}
+
 function calcTotalContratoBruto() {
   const itens = state.projeto.orcamento?.itens || [];
   let sum = 0;
@@ -340,86 +572,310 @@ export function renderOrcamento() {
   const orc = state.projeto.orcamento;
 
   root.innerHTML = `
-    <div class="doc-form-pane">
-      <div class="doc-topbar">
-        <h2>Orçamento</h2>
-        <div class="doc-actions-bar">
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar" title="Importar ambientes e textos OBS do detalhamento">Puxar das Pranchas</button>
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-xlsx">Gerar Excel (.xlsx)</button>
-          <button type="button" class="btn-primary btn-sm" id="orc-btn-pdf">Gerar PDF</button>
+    <div class="doc-page-container">
+      <section class="page-hero">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">ORÇAMENTO COMERCIAL</div>
+          <h1 class="hero-title">Orçamento do Projeto</h1>
+          <p class="hero-sub">Defina os valores por ambiente. Os itens e descrições alimentam automaticamente o Contrato.</p>
         </div>
-      </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar-ap" title="Puxa os ambientes da Apresentação já com o rascunho offline no padrão do estúdio">${iconSvg("presentation")}<span>Puxar da Apresentação</span></button>
+          <button type="button" class="btn-outline btn-sm" id="orc-btn-ia" title="A IA analisa as fotos dos slides da Apresentação e escreve as descrições no seu padrão">${iconSvg("sparkles")}<span>Gerar pelas fotos (IA)</span></button>
+          <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar" title="Importar ambientes e textos OBS do detalhamento">${iconSvg("layers")}<span>Puxar das Pranchas</span></button>
+          <button type="button" class="btn-outline btn-sm" id="orc-btn-tabela" title="Consultar ou cadastrar medidas e valores de referência (uso interno)">${iconSvg("search")}<span>Base de Preços</span></button>
+          <button type="button" class="btn-outline btn-sm" id="orc-btn-xlsx">${iconSvg("fileText")}<span>Gerar Excel (.xlsx)</span></button>
+          <button type="button" class="btn-primary" id="orc-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF</span></button>
+        </div>
+      </section>
 
-      <div class="doc-card">
-        <div class="doc-card-head"><span>Dados do Orçamento</span></div>
-        <div class="doc-grid-3">
-          <label class="fld" style="grid-column: span 2;">
-            <span>Cliente</span>
-            <input type="text" id="orc-cliente" value="${escapeHtml(orc.cliente)}" placeholder="Ex.: Antonio e Regina">
-          </label>
-          <label class="fld">
-            <span>Data</span>
-            <input type="text" id="orc-data" value="${escapeHtml(orc.data)}" placeholder="dd/mm/aaaa">
-          </label>
-        </div>
-        <div class="doc-grid-3">
-          <label class="fld">
-            <span>Validade (dias)</span>
-            <input type="number" id="orc-validade" min="1" max="365" value="${escapeHtml(String(orc.validadeDias || 7))}">
-          </label>
-        </div>
-      </div>
+      <div class="doc-columns">
+        <div class="doc-form-col">
+          <div class="doc-card">
+            <div class="doc-card-head"><span>Dados do Orçamento</span></div>
+            <div class="doc-grid-3">
+              <label class="fld" style="grid-column: span 2;">
+                <span>Cliente</span>
+                <input type="text" id="orc-cliente" value="${escapeHtml(orc.cliente)}" placeholder="Ex.: Antonio e Regina">
+              </label>
+              <label class="fld">
+                <span>Data</span>
+                <input type="text" id="orc-data" value="${escapeHtml(orc.data)}" placeholder="dd/mm/aaaa">
+              </label>
+            </div>
+            <div class="doc-grid-3">
+              <label class="fld">
+                <span>Validade (dias)</span>
+                <input type="number" id="orc-validade" min="1" max="365" value="${escapeHtml(String(orc.validadeDias || 7))}">
+              </label>
+            </div>
+          </div>
 
-      <div class="doc-card">
-        <div class="doc-card-head">
-          <span>Ambientes / Itens (${orc.itens.length}) — compartilhado com o Contrato</span>
-          <button type="button" class="btn-outline btn-xs" id="orc-btn-add-item">+ Adicionar Item</button>
-        </div>
-        <div id="orc-itens-list" style="display:flex;flex-direction:column;gap:8px;"></div>
-        <div class="doc-total-bar">
-          <span>TOTAL DO ORÇAMENTO</span>
-          <span class="doc-total-val" id="orc-total-display">${formatarBRL(calcTotalItensOrcamento())}</span>
-        </div>
-      </div>
+          <div class="doc-card">
+            <div class="doc-card-head">
+              <span>Ambientes / Itens (<span id="orc-itens-count">${orc.itens.length}</span>) <span class="pill-tag pill-ok" style="margin-left:6px;text-transform:none;">Compartilhado com Contrato</span></span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-add-extra" title="Adicionar linha de serviço avulso (ex.: Montagem e desmontagem)">${iconSvg("plus")}<span>Serviço Extra</span></button>
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-add-item">${iconSvg("plus")}<span>Adicionar Item</span></button>
+              </div>
+            </div>
+            <div id="orc-itens-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+            <div class="doc-total-bar orc-total-bar-col">
+              <div class="orc-total-main">
+                <span>TOTAL DO ORÇAMENTO</span>
+                <span class="doc-total-val" id="orc-total-display">${formatarBRL(calcTotalItensOrcamento())}</span>
+              </div>
+              <div id="orc-total-internal" class="orc-total-internal"></div>
+            </div>
+          </div>
 
-      <div class="doc-card">
-        <div class="doc-card-head">
-          <span>Observações Padrão (Obs:)</span>
-          <div style="display:flex;gap:4px;">
-            <button type="button" class="btn-outline btn-xs" id="orc-btn-add-obs">+ Obs</button>
-            <button type="button" class="btn-outline btn-xs" id="orc-btn-reset-obs">Restaurar padrão</button>
+          <div class="doc-card">
+            <div class="doc-card-head">
+              <span>Observações Padrão (Obs:)</span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-add-obs">${iconSvg("plus")}<span>Obs</span></button>
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-reset-obs">Restaurar padrão</button>
+              </div>
+            </div>
+            <div id="orc-obs-list" class="doc-check-list"></div>
           </div>
         </div>
-        <div id="orc-obs-list" class="doc-check-list"></div>
-      </div>
-    </div>
 
-    <div class="doc-preview-pane">
-      <div class="paper-a4" id="orc-preview-paper"></div>
+        <div class="doc-preview-col">
+          <div class="doc-preview-card">
+            <div class="doc-preview-head">
+              <span>Pré-visualização A4</span>
+              <span class="pill-tag">Atualização ao vivo</span>
+            </div>
+            <div class="doc-preview-well">
+              <div class="paper-a4" id="orc-preview-paper"></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>`;
 
+  const updateTotalOrcUi = () => {
+    const disp = document.getElementById("orc-total-display");
+    if (disp) disp.textContent = formatarBRL(calcTotalItensOrcamento());
+    const intEl = document.getElementById("orc-total-internal");
+    if (intEl) {
+      const r = calcResumoInternoOrcamento();
+      if (r.temAcessorios) {
+        intEl.style.display = "flex";
+        intEl.innerHTML = `<span>Cálculo interno (não sai no PDF/Contrato):</span><span>Marcenaria <b>${formatarBRL(r.totalMdf)}</b> + Acessórios/Extras <b>${formatarBRL(r.totalAcessorios)}</b></span>`;
+      } else {
+        intEl.style.display = "none";
+        intEl.innerHTML = "";
+      }
+    }
+  };
+
   const renderItensList = () => {
+    const cntEl = document.getElementById("orc-itens-count");
+    if (cntEl) cntEl.textContent = String((orc.itens || []).length);
     const box = document.getElementById("orc-itens-list");
     if (!box) return;
+    updateTotalOrcUi();
     if (!orc.itens.length) {
-      box.innerHTML = `<div class="doc-alert warn">Nenhum item ainda. Clique em <b>Puxar das Pranchas</b> ou <b>+ Adicionar Item</b>.</div>`;
+      box.innerHTML = `<div class="doc-alert warn">Nenhum item ainda. Clique em <b>Puxar da Apresentação</b>, <b>Puxar das Pranchas</b> ou <b>Adicionar Item</b>.</div>`;
       return;
     }
-    box.innerHTML = orc.itens.map((it, idx) => `
+    const ledPadrao = getValorLedMetroPadrao();
+    box.innerHTML = orc.itens.map((it, idx) => {
+      const hasVal = parseNumBR(it.valor) > 0;
+      const ac = calcAcessoriosItem(it);
+      const hasAc = ac.totalAcessorios > 0;
+      const isOpen = expandedAcessoriosIds.has(it.id);
+      const mdfRaw = it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor;
+      const mdfValStr = (mdfRaw === "" || mdfRaw === null || mdfRaw === undefined) ? "" : String(mdfRaw);
+      const mdfNum = Math.max(0, parseNumBR(mdfRaw));
+      const acObj = it.acessorios || {};
+      const ledMStr = (acObj.ledMetros === "" || acObj.ledMetros === null || acObj.ledMetros === undefined) ? "" : String(acObj.ledMetros);
+      const ledUnitStr = (acObj.ledValorMetro !== null && acObj.ledValorMetro !== undefined && String(acObj.ledValorMetro).trim() !== "") ? String(acObj.ledValorMetro) : "";
+      const vidroLiqStr = (acObj.vidroLiquido === "" || acObj.vidroLiquido === null || acObj.vidroLiquido === undefined) ? "" : String(acObj.vidroLiquido);
+      const metalonStr = (acObj.metalonValor === "" || acObj.metalonValor === null || acObj.metalonValor === undefined) ? "" : String(acObj.metalonValor);
+      const extrasArr = Array.isArray(acObj.extras) ? acObj.extras : [];
+      const descTxt = String(it.descricao || "");
+      const showLedCite = ac.ledM > 0 && !/\bled\b/i.test(descTxt);
+      const showVidroCite = ac.vidroLiq > 0 && !/(vidro|espelho)/i.test(descTxt);
+      const showMetalonCite = ac.metalonTotal > 0 && !/metalon/i.test(descTxt);
+
+      return `
       <div class="doc-item-card" data-idx="${idx}">
         <div class="doc-item-head">
           <span class="doc-item-badge">#${idx + 1}</span>
-          <input type="text" class="orc-it-titulo" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1.4;font-weight:600;">
-          <input type="number" step="0.01" min="0" class="orc-it-valor" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="Valor R$" style="flex:0.8;text-align:right;">
+          <span class="pill-tag ${hasVal ? "pill-ok" : "pill-warn"}">${hasVal ? "Valor informado" : "Sem valor"}</span>
+          <input type="text" class="orc-it-titulo" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 170px;min-width:140px;font-weight:600;">
+          <input type="number" step="0.01" min="0" class="orc-it-valor ${hasAc ? "orc-it-valor-calc" : ""}" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="Valor R$" ${hasAc ? 'readonly title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""} style="flex:0 0 120px;min-width:115px;text-align:right;">
           <div class="doc-item-tools">
-            <button type="button" class="btn-outline btn-xs orc-it-up" data-idx="${idx}" title="Mover para cima" ${idx === 0 ? "disabled" : ""}>↑</button>
-            <button type="button" class="btn-outline btn-xs orc-it-dn" data-idx="${idx}" title="Mover para baixo" ${idx === orc.itens.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn-outline btn-xs orc-it-up" data-idx="${idx}" title="Mover para cima" ${idx === 0 ? "disabled" : ""}>${iconSvg("arrowUp")}</button>
+            <button type="button" class="btn-outline btn-xs orc-it-dn" data-idx="${idx}" title="Mover para baixo" ${idx === orc.itens.length - 1 ? "disabled" : ""}>${iconSvg("arrowDown")}</button>
             <button type="button" class="btn-outline btn-xs orc-it-split" data-idx="${idx}" title="Dividir em Superior / Inferior">Dividir</button>
-            <button type="button" class="btn-danger-outline btn-xs orc-it-del" data-idx="${idx}" title="Excluir item">✕</button>
+            <button type="button" class="btn-danger-outline btn-xs orc-it-del" data-idx="${idx}" title="Excluir item">${iconSvg("trash")}</button>
           </div>
         </div>
         <textarea class="orc-it-desc" data-idx="${idx}" placeholder="Descrição dos móveis, espessuras e acabamentos...">${escapeHtml(it.descricao || "")}</textarea>
-      </div>`).join("");
+        <div class="orc-quick-bar">
+          <select class="orc-cor-sel" data-idx="${idx}" title="Trocar [cor] pela chapa de MDF">
+            <option value="">Aplicar cor de MDF...</option>
+            ${((state.config?.orcamentoPadrao?.acabamentosFrequentes) || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("")}
+          </select>
+          ${CHIPS_DETALHES_ORC.map(ch => `<button type="button" class="orc-chip-btn" data-idx="${idx}" data-chip="${escapeHtml(ch.texto)}">${escapeHtml(ch.label)}</button>`).join("")}
+          <button type="button" class="orc-chip-btn orc-btn-modelo" data-idx="${idx}" title="Preencher com o texto padrão offline deste ambiente">Modelo padrão</button>
+        </div>
+        <div class="orc-ac-bar">
+          <button type="button" class="orc-ac-toggle ${isOpen ? "open" : ""}" data-idx="${idx}">
+            ${iconSvg("sliders")}
+            <span>Acessórios / Extras</span>
+            ${hasAc ? `<span class="orc-ac-badge">+ ${formatarBRL(ac.totalAcessorios)}</span>` : ""}
+          </button>
+          <span class="orc-ac-mini" style="display:${hasAc ? "inline" : "none"};">MDF ${formatarBRL(mdfNum)} + Acess. ${formatarBRL(ac.totalAcessorios)}</span>
+        </div>
+        ${isOpen ? `
+        <div class="orc-ac-panel" data-idx="${idx}">
+          <div class="orc-ac-grid">
+            <div class="orc-ac-cell">
+              <div class="orc-ac-cell-top">
+                <label class="orc-ac-lbl">Marcenaria MDF (R$)</label>
+                <span class="orc-ac-sub" data-sub="mdf">= ${formatarBRL(mdfNum)}</span>
+              </div>
+              <div class="orc-ac-cell-inputs">
+                <input type="number" step="0.01" min="0" class="orc-ac-mdf" data-idx="${idx}" value="${escapeHtml(mdfValStr)}" placeholder="0,00">
+              </div>
+            </div>
+            <div class="orc-ac-cell">
+              <div class="orc-ac-cell-top">
+                <label class="orc-ac-lbl">LED (m × R$/m)</label>
+                <span class="orc-ac-sub" data-sub="led">= ${formatarBRL(ac.ledTotal)}</span>
+              </div>
+              <div class="orc-ac-cell-inputs">
+                <input type="number" step="0.1" min="0" class="orc-ac-led-m" data-idx="${idx}" value="${escapeHtml(ledMStr)}" placeholder="0,0 m">
+                <span class="orc-ac-op">×</span>
+                <input type="number" step="1" min="0" class="orc-ac-led-unit" data-idx="${idx}" value="${escapeHtml(ledUnitStr)}" placeholder="${escapeHtml(String(ledPadrao))}" title="Valor por metro (padrão ${formatarBRL(ledPadrao)})">
+                <button type="button" class="orc-chip-btn orc-ac-mention" data-idx="${idx}" data-kind="led" data-text="com perfil de LED" style="display:${showLedCite ? "inline-flex" : "none"};">+ Citar LED</button>
+              </div>
+            </div>
+            <div class="orc-ac-cell">
+              <div class="orc-ac-cell-top">
+                <label class="orc-ac-lbl">Vidro / Espelho (líq.) <button type="button" class="orc-ac-ref-btn" data-idx="${idx}" data-cat="vidro" title="Consultar / puxar da Base de Preços">${iconSvg("search")}</button></label>
+                <span class="orc-ac-sub" data-sub="vidro">= ${formatarBRL(ac.vidroTotal)} (${ac.vidroMult === 2 ? "×2" : "líq."})</span>
+              </div>
+              <div class="orc-ac-cell-inputs">
+                <input type="number" step="0.01" min="0" class="orc-ac-vidro-liq" data-idx="${idx}" value="${escapeHtml(vidroLiqStr)}" placeholder="Líquido R$">
+                <div class="orc-ac-seg" role="group" aria-label="Multiplicador de vidro">
+                  <button type="button" class="orc-ac-mult-btn ${ac.vidroMult === 2 ? "active" : ""}" data-idx="${idx}" data-mult="2">×2</button>
+                  <button type="button" class="orc-ac-mult-btn ${ac.vidroMult === 1 ? "active" : ""}" data-idx="${idx}" data-mult="1">×1</button>
+                </div>
+                <button type="button" class="orc-chip-btn orc-ac-mention" data-idx="${idx}" data-kind="vidro" data-text="portas em vidro incolor" style="display:${showVidroCite ? "inline-flex" : "none"};">+ Citar Vidro</button>
+              </div>
+            </div>
+            <div class="orc-ac-cell">
+              <div class="orc-ac-cell-top">
+                <label class="orc-ac-lbl">Metalon (valor final) <button type="button" class="orc-ac-ref-btn" data-idx="${idx}" data-cat="metalon" title="Consultar / puxar da Base de Preços">${iconSvg("search")}</button></label>
+                <span class="orc-ac-sub" data-sub="metalon">= ${formatarBRL(ac.metalonTotal)}</span>
+              </div>
+              <div class="orc-ac-cell-inputs">
+                <input type="number" step="0.01" min="0" class="orc-ac-metalon" data-idx="${idx}" value="${escapeHtml(metalonStr)}" placeholder="0,00">
+                <button type="button" class="orc-chip-btn orc-ac-mention" data-idx="${idx}" data-kind="metalon" data-text="com estrutura em metalon" style="display:${showMetalonCite ? "inline-flex" : "none"};">+ Citar Metalon</button>
+              </div>
+            </div>
+          </div>
+          <div class="orc-ac-extras">
+            <div class="orc-ac-extras-head">
+              <span>Extras:</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="orc-chip-btn orc-ac-add-ext" data-idx="${idx}" data-nome="Detalhe curvo">+ Curvo</button>
+                <button type="button" class="orc-chip-btn orc-ac-add-ext" data-idx="${idx}" data-nome="Montagem e desmontagem">+ Montagem</button>
+                <button type="button" class="orc-chip-btn orc-ac-add-ext" data-idx="${idx}" data-nome="">+ Outro</button>
+                <button type="button" class="orc-chip-btn orc-ac-ref-btn" data-idx="${idx}" data-cat="extra" title="Consultar / puxar da Base de Preços">${iconSvg("search")}<span>Base</span></button>
+              </div>
+            </div>
+            ${extrasArr.length ? extrasArr.map((ex, eIdx) => `
+              <div class="orc-ac-extra-row">
+                <input type="text" class="orc-ac-ext-desc" data-idx="${idx}" data-eidx="${eIdx}" value="${escapeHtml(ex.nome || "")}" placeholder="Ex.: Detalhe curvo, Desmontagem...">
+                <input type="number" step="0.01" min="0" class="orc-ac-ext-val" data-idx="${idx}" data-eidx="${eIdx}" value="${ex.valor === "" || ex.valor === null || ex.valor === undefined ? "" : escapeHtml(String(ex.valor))}" placeholder="Valor R$">
+                <button type="button" class="btn-danger-outline btn-xs orc-ac-ext-del" data-idx="${idx}" data-eidx="${eIdx}" title="Remover extra">${iconSvg("trash")}</button>
+              </div>`).join("") : ""}
+          </div>
+          <div class="orc-ac-footer">
+            <span class="orc-ac-lock">${iconSvg("lock")}<span>Uso interno (não sai no PDF/Contrato)</span></span>
+            <span>MDF <b data-sum="mdf">${formatarBRL(mdfNum)}</b> + Acess. <b data-sum="ac">${formatarBRL(ac.totalAcessorios)}</b> = <b data-sum="tot">${formatarBRL(parseNumBR(it.valor))}</b></span>
+          </div>
+        </div>` : ""}
+      </div>`;
+    }).join("");
+
+    const syncItemCalcDom = (card, i) => {
+      const it = orc.itens[i];
+      if (!it || !card) return;
+      const res = recalcularValorItem(it);
+      const valInp = card.querySelector(".orc-it-valor");
+      if (valInp) {
+        valInp.value = (it.valor === "" || it.valor === null || it.valor === undefined) ? "" : String(it.valor);
+        const hasAcNow = res.totalAcessorios > 0;
+        valInp.readOnly = hasAcNow;
+        valInp.classList.toggle("orc-it-valor-calc", hasAcNow);
+        valInp.title = hasAcNow ? "Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo." : "";
+      }
+      const pill = card.querySelector(".pill-tag");
+      if (pill) {
+        const ok = res.valorFinal > 0;
+        pill.className = `pill-tag ${ok ? "pill-ok" : "pill-warn"}`;
+        pill.textContent = ok ? "Valor informado" : "Sem valor";
+      }
+      const setSub = (k, txt) => {
+        const el = card.querySelector(`.orc-ac-sub[data-sub="${k}"]`);
+        if (el) el.textContent = txt;
+      };
+      setSub("mdf", `= ${formatarBRL(res.base)}`);
+      setSub("led", `= ${formatarBRL(res.ledTotal)}`);
+      setSub("vidro", `= ${formatarBRL(res.vidroTotal)} (${res.vidroMult === 2 ? "×2" : "líq."})`);
+      setSub("metalon", `= ${formatarBRL(res.metalonTotal)}`);
+      const setSum = (k, txt) => {
+        const el = card.querySelector(`.orc-ac-footer [data-sum="${k}"]`);
+        if (el) el.textContent = txt;
+      };
+      setSum("mdf", formatarBRL(res.base));
+      setSum("ac", formatarBRL(res.totalAcessorios));
+      setSum("tot", formatarBRL(res.valorFinal));
+
+      const toggleBtn = card.querySelector(".orc-ac-toggle");
+      if (toggleBtn) {
+        let badge = toggleBtn.querySelector(".orc-ac-badge");
+        if (res.totalAcessorios > 0) {
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "orc-ac-badge";
+            toggleBtn.appendChild(badge);
+          }
+          badge.textContent = `+ ${formatarBRL(res.totalAcessorios)}`;
+        } else if (badge) {
+          badge.remove();
+        }
+      }
+      const mini = card.querySelector(".orc-ac-mini");
+      if (mini) {
+        if (res.totalAcessorios > 0) {
+          mini.style.display = "inline";
+          mini.textContent = `MDF ${formatarBRL(res.base)} + Acess. ${formatarBRL(res.totalAcessorios)}`;
+        } else {
+          mini.style.display = "none";
+        }
+      }
+      const descTxt = String(it.descricao || "");
+      const mLed = card.querySelector('.orc-ac-mention[data-kind="led"]');
+      if (mLed) mLed.style.display = (res.ledM > 0 && !/\bled\b/i.test(descTxt)) ? "inline-flex" : "none";
+      const mVid = card.querySelector('.orc-ac-mention[data-kind="vidro"]');
+      if (mVid) mVid.style.display = (res.vidroLiq > 0 && !/(vidro|espelho)/i.test(descTxt)) ? "inline-flex" : "none";
+      const mMet = card.querySelector('.orc-ac-mention[data-kind="metalon"]');
+      if (mMet) mMet.style.display = (res.metalonTotal > 0 && !/metalon/i.test(descTxt)) ? "inline-flex" : "none";
+
+      syncContratoTotalsFromOrcamento();
+      updateTotalOrcUi();
+      updateOrcPreview();
+      touchProjeto();
+    };
 
     box.querySelectorAll(".orc-it-titulo").forEach(el => {
       el.addEventListener("input", () => {
@@ -431,11 +887,35 @@ export function renderOrcamento() {
       });
     });
     box.querySelectorAll(".orc-it-valor").forEach(el => {
+      el.addEventListener("click", () => {
+        const i = Number(el.dataset.idx);
+        const it = orc.itens[i];
+        if (it && calcAcessoriosItem(it).totalAcessorios > 0 && !expandedAcessoriosIds.has(it.id)) {
+          ensureAcessoriosObj(it);
+          expandedAcessoriosIds.clear();
+          expandedAcessoriosIds.add(it.id);
+          renderItensList();
+          const mdfInp = box.querySelector(`.orc-ac-mdf[data-idx="${i}"]`);
+          mdfInp?.focus();
+        }
+      });
       el.addEventListener("input", () => {
         const i = Number(el.dataset.idx);
-        orc.itens[i].valor = el.value === "" ? "" : parseFloat(el.value);
+        const it = orc.itens[i];
+        const v = el.value === "" ? "" : parseFloat(el.value);
+        it.valor = v;
+        if (calcAcessoriosItem(it).totalAcessorios === 0) {
+          it.valorMarcenaria = v;
+        }
+        const card = el.closest(".doc-item-card");
+        const pill = card?.querySelector(".pill-tag");
+        if (pill) {
+          const ok = parseNumBR(it.valor) > 0;
+          pill.className = `pill-tag ${ok ? "pill-ok" : "pill-warn"}`;
+          pill.textContent = ok ? "Valor informado" : "Sem valor";
+        }
         syncContratoTotalsFromOrcamento();
-        document.getElementById("orc-total-display").textContent = formatarBRL(calcTotalItensOrcamento());
+        updateTotalOrcUi();
         updateOrcPreview();
         touchProjeto();
       });
@@ -446,6 +926,179 @@ export function renderOrcamento() {
         orc.itens[i].descricao = el.value;
         updateOrcPreview();
         touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-ac-toggle").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const it = orc.itens[i];
+        if (!it) return;
+        if (expandedAcessoriosIds.has(it.id)) {
+          expandedAcessoriosIds.delete(it.id);
+        } else {
+          ensureAcessoriosObj(it);
+          expandedAcessoriosIds.clear();
+          expandedAcessoriosIds.add(it.id);
+        }
+        renderItensList();
+      });
+    });
+    box.querySelectorAll(".orc-ac-mdf").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const it = orc.itens[i];
+        ensureAcessoriosObj(it);
+        it.valorMarcenaria = el.value === "" ? "" : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-led-m").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.ledMetros = el.value === "" ? "" : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-led-unit").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.ledValorMetro = el.value === "" ? null : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-vidro-liq").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.vidroLiquido = el.value === "" ? "" : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-mult-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const mult = Number(btn.dataset.mult) === 1 ? 1 : 2;
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.vidroMult = mult;
+        recalcularValorItem(orc.itens[i]);
+        syncContratoTotalsFromOrcamento();
+        renderItensList();
+        updateOrcPreview();
+        touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-ac-metalon").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.metalonValor = el.value === "" ? "" : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-ref-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const cat = btn.dataset.cat || "todas";
+        openTabelaPrecosModal({ itemIdx: i, categoria: cat });
+      });
+    });
+    box.querySelectorAll(".orc-ac-add-ext").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const nome = btn.dataset.nome || "";
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.extras.push({ id: uid("ext"), nome, valor: "" });
+        expandedAcessoriosIds.add(orc.itens[i].id);
+        renderItensList();
+        touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-ac-ext-desc").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ei = Number(el.dataset.eidx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        if (ac.extras[ei]) ac.extras[ei].nome = el.value;
+        touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-ac-ext-val").forEach(el => {
+      el.addEventListener("input", () => {
+        const i = Number(el.dataset.idx);
+        const ei = Number(el.dataset.eidx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        if (ac.extras[ei]) ac.extras[ei].valor = el.value === "" ? "" : parseFloat(el.value);
+        syncItemCalcDom(el.closest(".doc-item-card"), i);
+      });
+    });
+    box.querySelectorAll(".orc-ac-ext-del").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const ei = Number(btn.dataset.eidx);
+        const ac = ensureAcessoriosObj(orc.itens[i]);
+        ac.extras.splice(ei, 1);
+        recalcularValorItem(orc.itens[i]);
+        syncContratoTotalsFromOrcamento();
+        renderItensList();
+        updateOrcPreview();
+        touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-ac-mention").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const txt = btn.dataset.text || "";
+        if (!txt || !orc.itens[i]) return;
+        let d = String(orc.itens[i].descricao || "").trim();
+        if (!d.toLowerCase().includes(txt.toLowerCase())) {
+          d = d ? `${d.replace(/[.,;\s]+$/, "")}, ${txt}.` : `${txt}.`;
+          orc.itens[i].descricao = d;
+          renderItensList();
+          updateOrcPreview();
+          touchProjeto();
+        }
+      });
+    });
+    box.querySelectorAll(".orc-cor-sel").forEach(sel => {
+      sel.addEventListener("change", () => {
+        const cor = sel.value;
+        if (!cor) return;
+        const i = Number(sel.dataset.idx);
+        const corLower = cor.toLowerCase();
+        let d = String(orc.itens[i].descricao || "").trim();
+        if (!d) {
+          d = buscarModeloAmbienteOffline(orc.itens[i].titulo || orc.itens[i].ambiente);
+        }
+        if (/\[[^\]]*\]/.test(d)) {
+          d = d.replace(/\[[^\]]*\]/, corLower);
+        } else {
+          d = d.replace(/\.+$/, "") + `, padrão ${corLower}.`;
+        }
+        orc.itens[i].descricao = d;
+        sel.value = "";
+        renderItensList(); updateOrcPreview(); touchProjeto();
+      });
+    });
+    box.querySelectorAll(".orc-chip-btn[data-chip]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const chipTxt = btn.dataset.chip || "";
+        if (!chipTxt) return;
+        let d = String(orc.itens[i].descricao || "").trim();
+        if (!d.toLowerCase().includes(chipTxt.toLowerCase())) {
+          d = d ? `${d.replace(/[.,;\s]+$/, "")}, ${chipTxt}.` : `${chipTxt}.`;
+          orc.itens[i].descricao = d;
+          renderItensList(); updateOrcPreview(); touchProjeto();
+        }
+      });
+    });
+    box.querySelectorAll(".orc-btn-modelo").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        orc.itens[i].descricao = buscarModeloAmbienteOffline(orc.itens[i].titulo || orc.itens[i].ambiente);
+        renderItensList(); updateOrcPreview(); touchProjeto();
       });
     });
     box.querySelectorAll(".orc-it-up").forEach(b => b.addEventListener("click", () => {
@@ -467,11 +1120,11 @@ export function renderOrcamento() {
       const orig = orc.itens[i];
       const baseTit = (orig.titulo || orig.ambiente || "Ambiente").replace(/\s*[-–]\s*(Superior|Inferior)\s*$/i, "").trim();
       const sup = { ...cloneJson(orig), id: uid("item"), titulo: `${baseTit} – Superior`, ambiente: `${baseTit} – Superior` };
-      const inf = { ...cloneJson(orig), id: uid("item"), titulo: `${baseTit} – Inferior`, ambiente: `${baseTit} – Inferior`, valor: "" };
+      const inf = { ...cloneJson(orig), id: uid("item"), titulo: `${baseTit} – Inferior`, ambiente: `${baseTit} – Inferior`, valor: "", valorMarcenaria: "" };
+      delete inf.acessorios;
       orc.itens.splice(i, 1, sup, inf);
       syncContratoTotalsFromOrcamento();
       renderItensList();
-      document.getElementById("orc-total-display").textContent = formatarBRL(calcTotalItensOrcamento());
       updateOrcPreview();
       touchProjeto();
     }));
@@ -480,7 +1133,6 @@ export function renderOrcamento() {
       orc.itens.splice(i, 1);
       syncContratoTotalsFromOrcamento();
       renderItensList();
-      document.getElementById("orc-total-display").textContent = formatarBRL(calcTotalItensOrcamento());
       updateOrcPreview();
       touchProjeto();
     }));
@@ -493,7 +1145,7 @@ export function renderOrcamento() {
       <div class="doc-check-row">
         <input type="checkbox" class="orc-obs-chk" data-idx="${idx}" ${ob.ativo !== false ? "checked" : ""}>
         <textarea class="orc-obs-txt" data-idx="${idx}">${escapeHtml(ob.texto || "")}</textarea>
-        <button type="button" class="btn-danger-outline btn-xs orc-obs-del" data-idx="${idx}">✕</button>
+        <button type="button" class="btn-danger-outline btn-xs orc-obs-del" data-idx="${idx}" title="Remover observação">${iconSvg("trash")}</button>
       </div>`).join("");
     box.querySelectorAll(".orc-obs-chk").forEach(c => c.addEventListener("change", () => {
       orc.obsItens[Number(c.dataset.idx)].ativo = c.checked;
@@ -537,6 +1189,122 @@ export function renderOrcamento() {
     orc.itens.push({ id: uid("item"), ambiente: "Novo Ambiente", titulo: "Novo Ambiente", descricao: "", valor: "", quantidade: 1 });
     renderItensList(); updateOrcPreview(); touchProjeto();
   });
+  document.getElementById("orc-btn-add-extra")?.addEventListener("click", () => {
+    orc.itens.push({
+      id: uid("item"),
+      ambiente: "Serviços Extras",
+      titulo: "Serviços Extras",
+      descricao: "Montagem e desmontagem de móveis existentes.",
+      valor: "",
+      quantidade: 1
+    });
+    renderItensList(); updateOrcPreview(); touchProjeto();
+  });
+  document.getElementById("orc-btn-puxar-ap")?.addEventListener("click", () => {
+    const res = puxarAmbientesDaApresentacao(false);
+    renderItensList();
+    document.getElementById("orc-total-display").textContent = formatarBRL(calcTotalItensOrcamento());
+    updateOrcPreview();
+    touchProjeto();
+    if (!res.totalUnicos) {
+      emit("toast", { msg: "Nenhum slide de ambiente encontrado na Apresentação ainda.", type: "warn" });
+    } else if (res.adicionados > 0) {
+      emit("toast", { msg: `${res.adicionados} ambiente(s) puxado(s) com rascunho automático no seu padrão.`, type: "ok" });
+    } else {
+      emit("toast", { msg: "Todos os ambientes da Apresentação já estão no Orçamento.", type: "ok" });
+    }
+  });
+  document.getElementById("orc-btn-ia")?.addEventListener("click", async () => {
+    if (!state.serverMode) {
+      emit("toast", { msg: "Disponível apenas com o servidor local ativo.", type: "warn" });
+      return;
+    }
+    const apiKey = String(state.config?.ia?.apiKey || "").trim();
+    if (!apiKey) {
+      emit("toast", { msg: "Configure sua chave gratuita do Google Gemini para a IA ler as fotos.", type: "warn" });
+      await openConfigModal("ia");
+      return;
+    }
+    const btnIa = document.getElementById("orc-btn-ia");
+    const oldHtml = btnIa?.innerHTML || "";
+    if (btnIa) {
+      btnIa.disabled = true;
+      btnIa.innerHTML = `${iconSvg("sparkles")}<span>Analisando fotos...</span>`;
+    }
+    try {
+      const res = await gerarOrcamentoIaAPI(state.projeto);
+      if (!res.ok) {
+        if (res.code === "NO_API_KEY") {
+          emit("toast", { msg: res.error, type: "warn" });
+          await openConfigModal("ia");
+        } else {
+          emit("toast", { msg: res.error || "Falha ao analisar imagens com IA.", type: "err" });
+        }
+        return;
+      }
+      const itensIa = res.itens || [];
+      const porKey = new Map();
+      (orc.itens || []).forEach(it => {
+        const k = normTextoSemAcento(it.ambiente || it.titulo || "");
+        if (k && !porKey.has(k)) porKey.set(k, it);
+      });
+      const conflitos = itensIa.some(row => {
+        const ex = porKey.get(normTextoSemAcento(row.ambiente));
+        return ex && String(ex.descricao || "").trim() !== "";
+      });
+      const aplicarIa = (sobrescrever) => {
+        let atualizados = 0;
+        let criados = 0;
+        for (const row of itensIa) {
+          const k = normTextoSemAcento(row.ambiente);
+          const ex = porKey.get(k);
+          if (ex) {
+            if (sobrescrever || !String(ex.descricao || "").trim()) {
+              ex.descricao = row.descricao;
+              atualizados++;
+            }
+          } else {
+            const novo = {
+              id: uid("item"),
+              ambiente: row.ambiente,
+              titulo: row.ambiente,
+              descricao: row.descricao,
+              valor: "",
+              quantidade: 1
+            };
+            orc.itens.push(novo);
+            porKey.set(k, novo);
+            criados++;
+          }
+        }
+        renderItensList();
+        document.getElementById("orc-total-display").textContent = formatarBRL(calcTotalItensOrcamento());
+        updateOrcPreview();
+        touchProjeto();
+        emit("toast", {
+          msg: `IA analisou ${res.totalFotosAnalisadas || 0} foto(s): ${criados} criado(s), ${atualizados} atualizado(s).`,
+          type: "ok"
+        });
+      };
+
+      if (conflitos) {
+        openConfirmModal({
+          title: "Atualizar descrições com a IA?",
+          msg: "Alguns ambientes já possuem texto preenchido. Deseja substituir as descrições existentes pelo texto gerado a partir das fotos (todos os valores em R$ serão mantidos)?",
+          onOk: () => aplicarIa(true)
+        });
+      } else {
+        aplicarIa(true);
+      }
+    } catch (err) {
+      emit("toast", { msg: "Erro ao chamar IA: " + err.message, type: "err" });
+    } finally {
+      if (btnIa) {
+        btnIa.disabled = false;
+        btnIa.innerHTML = oldHtml;
+      }
+    }
+  });
   document.getElementById("orc-btn-puxar")?.addEventListener("click", () => {
     puxarAmbientesDasPranchas(false);
     renderItensList();
@@ -555,6 +1323,7 @@ export function renderOrcamento() {
   });
   document.getElementById("orc-btn-pdf")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "pdf"));
   document.getElementById("orc-btn-xlsx")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "xlsx"));
+  document.getElementById("orc-btn-tabela")?.addEventListener("click", () => openTabelaPrecosModal());
 }
 
 function updateOrcPreview() {
@@ -634,162 +1403,178 @@ export function renderContrato() {
   const descPct = bruto > 0 ? round2((descReais / bruto) * 100) : 0;
 
   root.innerHTML = `
-    <div class="doc-form-pane">
-      <div class="doc-topbar">
-        <h2>Contrato</h2>
-        <div class="doc-actions-bar">
-          <button type="button" class="btn-outline btn-sm" id="con-btn-docx">Gerar Word (.docx)</button>
-          <button type="button" class="btn-primary btn-sm" id="con-btn-pdf">Gerar PDF do Contrato</button>
+    <div class="doc-page-container">
+      <section class="page-hero">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">CONTRATO DE MARCENARIA</div>
+          <h1 class="hero-title">Contrato e Pagamento</h1>
+          <p class="hero-sub">Dados do contratante, desconto bidirecional com valor por extenso e conferência automática das parcelas.</p>
         </div>
-      </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-outline btn-sm" id="con-btn-docx">${iconSvg("fileText")}<span>Gerar Word (.docx)</span></button>
+          <button type="button" class="btn-primary" id="con-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF do Contrato</span></button>
+        </div>
+      </section>
 
-      <div class="doc-card">
-        <div class="doc-card-head"><span>Pedido &amp; Dados do Cliente</span></div>
-        <div class="doc-grid-3">
-          <label class="fld">
-            <span>Pedido nº</span>
-            <div style="display:flex;gap:4px;">
-              <input type="text" id="con-pedido" value="${escapeHtml(String(con.pedidoNumero || ""))}">
-              <button type="button" class="btn-outline btn-xs" id="con-btn-prox-pedido" title="Gerar próximo número sequencial">Auto</button>
+      <div class="doc-columns">
+        <div class="doc-form-col">
+          <div class="doc-card">
+            <div class="doc-card-head"><span>Pedido &amp; Dados do Cliente</span></div>
+            <div class="doc-grid-3">
+              <label class="fld">
+                <span>Pedido nº</span>
+                <div style="display:flex;gap:4px;">
+                  <input type="text" id="con-pedido" value="${escapeHtml(String(con.pedidoNumero || ""))}">
+                  <button type="button" class="btn-outline btn-xs" id="con-btn-prox-pedido" title="Gerar próximo número sequencial">Auto</button>
+                </div>
+              </label>
+              <label class="fld">
+                <span>Data Fechamento</span>
+                <input type="text" id="con-data-fech" value="${escapeHtml(con.dataFechamento)}" placeholder="dd/mm/aaaa">
+              </label>
+              <label class="fld">
+                <span>Prazo de Entrega</span>
+                <input type="text" id="con-prazo" value="${escapeHtml(con.prazoEntrega)}" placeholder="Até dd/mm/aaaa">
+              </label>
             </div>
-          </label>
-          <label class="fld">
-            <span>Data Fechamento</span>
-            <input type="text" id="con-data-fech" value="${escapeHtml(con.dataFechamento)}" placeholder="dd/mm/aaaa">
-          </label>
-          <label class="fld">
-            <span>Prazo de Entrega</span>
-            <input type="text" id="con-prazo" value="${escapeHtml(con.prazoEntrega)}" placeholder="Até dd/mm/aaaa">
-          </label>
-        </div>
 
-        <label class="fld">
-          <span>Nome no Contrato (pode diferir do nome no Orçamento)</span>
-          <input type="text" id="con-nome" value="${escapeHtml(con.nome)}" placeholder="Nome completo do contratante">
-        </label>
+            <label class="fld">
+              <span>Nome no Contrato (pode diferir do nome no Orçamento)</span>
+              <input type="text" id="con-nome" value="${escapeHtml(con.nome)}" placeholder="Nome completo do contratante">
+            </label>
 
-        <div class="doc-grid-3">
-          <label class="fld">
-            <span>CPF *</span>
-            <input type="text" id="con-cpf" value="${escapeHtml(con.cpf)}" placeholder="000.000.000-00">
-          </label>
-          <label class="fld">
-            <span>Celular *</span>
-            <input type="text" id="con-celular" value="${escapeHtml(con.celular)}" placeholder="(00)00000-0000">
-          </label>
-          <label class="fld">
-            <span>Nascimento</span>
-            <input type="text" id="con-nasc" value="${escapeHtml(con.dataNascimento)}" placeholder="dd/mm/aaaa">
-          </label>
-        </div>
+            <div class="doc-grid-3">
+              <label class="fld">
+                <span>CPF *</span>
+                <input type="text" id="con-cpf" value="${escapeHtml(con.cpf)}" placeholder="000.000.000-00">
+              </label>
+              <label class="fld">
+                <span>Celular *</span>
+                <input type="text" id="con-celular" value="${escapeHtml(con.celular)}" placeholder="(00)00000-0000">
+              </label>
+              <label class="fld">
+                <span>Nascimento</span>
+                <input type="text" id="con-nasc" value="${escapeHtml(con.dataNascimento)}" placeholder="dd/mm/aaaa">
+              </label>
+            </div>
 
-        <label class="fld">
-          <span>Endereço *</span>
-          <input type="text" id="con-end" value="${escapeHtml(con.endereco)}" placeholder="Rua, nº, bairro, edifício/apto">
-        </label>
+            <label class="fld">
+              <span>Endereço *</span>
+              <input type="text" id="con-end" value="${escapeHtml(con.endereco)}" placeholder="Rua, nº, bairro, edifício/apto">
+            </label>
 
-        <div class="doc-grid-4">
-          <label class="fld" style="grid-column: span 2;">
-            <span>Cidade *</span>
-            <input type="text" id="con-cidade" value="${escapeHtml(con.cidade)}">
-          </label>
-          <label class="fld">
-            <span>UF *</span>
-            <input type="text" id="con-uf" maxlength="2" value="${escapeHtml(con.uf)}" style="text-transform:uppercase;">
-          </label>
-          <label class="fld">
-            <span>CEP</span>
-            <input type="text" id="con-cep" value="${escapeHtml(con.cep)}" placeholder="00000-000">
-          </label>
-        </div>
+            <div class="doc-grid-4">
+              <label class="fld" style="grid-column: span 2;">
+                <span>Cidade *</span>
+                <input type="text" id="con-cidade" value="${escapeHtml(con.cidade)}">
+              </label>
+              <label class="fld">
+                <span>UF *</span>
+                <input type="text" id="con-uf" maxlength="2" value="${escapeHtml(con.uf)}" style="text-transform:uppercase;">
+              </label>
+              <label class="fld">
+                <span>CEP</span>
+                <input type="text" id="con-cep" value="${escapeHtml(con.cep)}" placeholder="00000-000">
+              </label>
+            </div>
 
-        <label class="fld">
-          <span>E-mail</span>
-          <input type="text" id="con-email" value="${escapeHtml(con.email)}" placeholder="cliente@email.com">
-        </label>
+            <label class="fld">
+              <span>E-mail</span>
+              <input type="text" id="con-email" value="${escapeHtml(con.email)}" placeholder="cliente@email.com">
+            </label>
 
-        <details>
-          <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);font-weight:600;">Dados Complementares (Opcional: RG, entrega, vendedor, testemunhas, foro...)</summary>
-          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <details>
+              <summary style="cursor:pointer;font-size:12.5px;color:var(--text-muted);font-weight:600;">Dados Complementares (Opcional: RG, entrega, vendedor, testemunhas, foro...)</summary>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+                <div class="doc-grid-2">
+                  <label class="fld"><span>RG</span><input type="text" id="ext-rg" value="${escapeHtml(extras.rg || "")}"></label>
+                  <label class="fld"><span>Estado Civil / Profissão</span><input type="text" id="ext-ecp" value="${escapeHtml(extras.estadoCivilProfissao || "")}"></label>
+                </div>
+                <label class="fld"><span>Endereço de Entrega / Montagem (se diferente)</span><input type="text" id="ext-ent" value="${escapeHtml(extras.enderecoEntrega || "")}"></label>
+                <div class="doc-grid-3">
+                  <label class="fld"><span>Vendedor / Projetista</span><input type="text" id="ext-vend" value="${escapeHtml(extras.vendedor || "")}"></label>
+                  <label class="fld"><span>Data de Medição</span><input type="text" id="ext-med" value="${escapeHtml(extras.dataMedicao || "")}" placeholder="dd/mm/aaaa"></label>
+                  <label class="fld"><span>Prazo de Montagem</span><input type="text" id="ext-mont" value="${escapeHtml(extras.prazoMontagem || "")}"></label>
+                </div>
+                <div class="doc-grid-3">
+                  <label class="fld"><span>Testemunha 1</span><input type="text" id="ext-t1" value="${escapeHtml(extras.testemunha1 || "")}"></label>
+                  <label class="fld"><span>Testemunha 2</span><input type="text" id="ext-t2" value="${escapeHtml(extras.testemunha2 || "")}"></label>
+                  <label class="fld"><span>Foro</span><input type="text" id="ext-foro" value="${escapeHtml(extras.foro || "")}"></label>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="doc-card">
+            <div class="doc-card-head">
+              <span>Itens do Contrato <span class="pill-tag pill-ok" style="margin-left:6px;text-transform:none;">Sincronizado com Orçamento</span></span>
+              <button type="button" class="btn-outline btn-xs" id="con-btn-ir-orc">Editar itens</button>
+            </div>
+            <div id="con-itens-quant" style="display:flex;flex-direction:column;gap:6px;"></div>
+
+            <div class="doc-grid-3" style="margin-top:4px;">
+              <label class="fld">
+                <span>Desconto (R$)</span>
+                <input type="number" step="0.01" min="0" id="con-desc-rs" value="${descReais}">
+              </label>
+              <label class="fld">
+                <span>Desconto (%)</span>
+                <input type="number" step="0.01" min="0" max="100" id="con-desc-pct" value="${descPct}">
+              </label>
+              <label class="fld">
+                <span>Valor Final c/ Desconto (R$)</span>
+                <input type="number" step="0.01" min="0" id="con-val-final" value="${valFinal}">
+              </label>
+            </div>
+
+            <div class="doc-extenso-box" id="con-extenso-box">VALOR DO PRODUTO: ${escapeHtml(valorPorExtensoBRL(valFinal))}.</div>
+          </div>
+
+          <div class="doc-card">
+            <div class="doc-card-head">
+              <span>Condições de Pagamento</span>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input type="number" id="con-pct-entrada" value="50" min="1" max="99" style="width:56px;padding:4px 6px;font-size:12px;">
+                <button type="button" class="btn-outline btn-xs" id="con-btn-entrada-entrega">Entrada % + Entrega</button>
+                <button type="button" class="btn-outline btn-xs" id="con-btn-add-parc">${iconSvg("plus")}<span>Parcela</span></button>
+              </div>
+            </div>
+            <div class="doc-parcela-row doc-parcela-hdr">
+              <span>Parc.</span><span>Banco</span><span>Condição</span><span>Cheque nº</span><span>Vencimento</span><span>Valor R$</span><span></span>
+            </div>
+            <div id="con-parcelas-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+            <div id="con-pag-status"></div>
+          </div>
+
+          <div class="doc-card">
+            <div class="doc-card-head"><span>Local e Data da Assinatura</span></div>
             <div class="doc-grid-2">
-              <label class="fld"><span>RG</span><input type="text" id="ext-rg" value="${escapeHtml(extras.rg || "")}"></label>
-              <label class="fld"><span>Estado Civil / Profissão</span><input type="text" id="ext-ecp" value="${escapeHtml(extras.estadoCivilProfissao || "")}"></label>
-            </div>
-            <label class="fld"><span>Endereço de Entrega / Montagem (se diferente)</span><input type="text" id="ext-ent" value="${escapeHtml(extras.enderecoEntrega || "")}"></label>
-            <div class="doc-grid-3">
-              <label class="fld"><span>Vendedor / Projetista</span><input type="text" id="ext-vend" value="${escapeHtml(extras.vendedor || "")}"></label>
-              <label class="fld"><span>Data de Medição</span><input type="text" id="ext-med" value="${escapeHtml(extras.dataMedicao || "")}" placeholder="dd/mm/aaaa"></label>
-              <label class="fld"><span>Prazo de Montagem</span><input type="text" id="ext-mont" value="${escapeHtml(extras.prazoMontagem || "")}"></label>
-            </div>
-            <div class="doc-grid-3">
-              <label class="fld"><span>Testemunha 1</span><input type="text" id="ext-t1" value="${escapeHtml(extras.testemunha1 || "")}"></label>
-              <label class="fld"><span>Testemunha 2</span><input type="text" id="ext-t2" value="${escapeHtml(extras.testemunha2 || "")}"></label>
-              <label class="fld"><span>Foro</span><input type="text" id="ext-foro" value="${escapeHtml(extras.foro || "")}"></label>
+              <label class="fld"><span>Cidade / UF</span><input type="text" id="con-local-ass" value="${escapeHtml(con.localAssinatura)}"></label>
+              <label class="fld"><span>Data Assinatura</span><input type="text" id="con-data-ass" value="${escapeHtml(con.dataAssinatura)}" placeholder="dd/mm/aaaa"></label>
             </div>
           </div>
-        </details>
-      </div>
 
-      <div class="doc-card">
-        <div class="doc-card-head">
-          <span>Itens do Contrato (lidos do Orçamento)</span>
-          <button type="button" class="btn-outline btn-xs" id="con-btn-ir-orc">Editar itens no Orçamento</button>
-        </div>
-        <div id="con-itens-quant" style="display:flex;flex-direction:column;gap:6px;"></div>
-
-        <div class="doc-grid-3" style="margin-top:4px;">
-          <label class="fld">
-            <span>Desconto (R$)</span>
-            <input type="number" step="0.01" min="0" id="con-desc-rs" value="${descReais}">
-          </label>
-          <label class="fld">
-            <span>Desconto (%)</span>
-            <input type="number" step="0.01" min="0" max="100" id="con-desc-pct" value="${descPct}">
-          </label>
-          <label class="fld">
-            <span>Valor Final c/ Desconto (R$)</span>
-            <input type="number" step="0.01" min="0" id="con-val-final" value="${valFinal}">
-          </label>
-        </div>
-
-        <div class="doc-extenso-box" id="con-extenso-box">VALOR DO PRODUTO: ${escapeHtml(valorPorExtensoBRL(valFinal))}.</div>
-      </div>
-
-      <div class="doc-card">
-        <div class="doc-card-head">
-          <span>Condições de Pagamento</span>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="number" id="con-pct-entrada" value="50" min="1" max="99" style="width:54px;padding:3px 5px;font-size:11px;">
-            <button type="button" class="btn-outline btn-xs" id="con-btn-entrada-entrega">Entrada % + Entrega</button>
-            <button type="button" class="btn-outline btn-xs" id="con-btn-add-parc">+ Parcela</button>
+          <div class="doc-card">
+            <div class="doc-card-head">
+              <span>Condições Gerais (Cláusulas a até r)</span>
+              <button type="button" class="btn-outline btn-xs" id="con-btn-reset-cl">Restaurar padrão</button>
+            </div>
+            <div id="con-clausulas-list" class="doc-check-list"></div>
           </div>
         </div>
-        <div class="doc-parcela-row doc-parcela-hdr">
-          <span>Parc.</span><span>Banco</span><span>Condição</span><span>Cheque nº</span><span>Vencimento</span><span>Valor R$</span><span></span>
-        </div>
-        <div id="con-parcelas-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-        <div id="con-pag-status"></div>
-      </div>
 
-      <div class="doc-card">
-        <div class="doc-card-head"><span>Local e Data da Assinatura</span></div>
-        <div class="doc-grid-2">
-          <label class="fld"><span>Cidade / UF</span><input type="text" id="con-local-ass" value="${escapeHtml(con.localAssinatura)}"></label>
-          <label class="fld"><span>Data Assinatura</span><input type="text" id="con-data-ass" value="${escapeHtml(con.dataAssinatura)}" placeholder="dd/mm/aaaa"></label>
+        <div class="doc-preview-col">
+          <div class="doc-preview-card">
+            <div class="doc-preview-head">
+              <span>Pré-visualização A4</span>
+              <span class="pill-tag">Atualização ao vivo</span>
+            </div>
+            <div class="doc-preview-well">
+              <div class="paper-a4" id="con-preview-paper"></div>
+            </div>
+          </div>
         </div>
       </div>
-
-      <div class="doc-card">
-        <div class="doc-card-head">
-          <span>Condições Gerais (Cláusulas a até r)</span>
-          <button type="button" class="btn-outline btn-xs" id="con-btn-reset-cl">Restaurar padrão</button>
-        </div>
-        <div id="con-clausulas-list" class="doc-check-list"></div>
-      </div>
-    </div>
-
-    <div class="doc-preview-pane">
-      <div class="paper-a4" id="con-preview-paper"></div>
     </div>`;
 
   const renderContratoItens = () => {
@@ -835,7 +1620,7 @@ export function renderContrato() {
           <input type="text" class="cp-cheq" data-idx="${idx}" value="${escapeHtml(p.cheque || "")}" placeholder="Cheque nº" title="Cheque nº">
           <input type="text" class="cp-venc" data-idx="${idx}" value="${escapeHtml(p.vencimento || "")}" placeholder="Vencimento" title="Vencimento (dd/mm/aaaa)">
           <input type="number" step="0.01" min="0" class="cp-val" data-idx="${idx}" value="${p.valor === "" || p.valor === undefined ? "" : escapeHtml(String(p.valor))}" placeholder="Valor R$" title="Valor R$" style="text-align:right;">
-          <button type="button" class="btn-danger-outline btn-xs cp-del" data-idx="${idx}">✕</button>
+          <button type="button" class="btn-danger-outline btn-xs cp-del" data-idx="${idx}" title="Remover parcela">${iconSvg("trash")}</button>
         </div>`).join("");
 
       box.querySelectorAll(".cp-parc").forEach(e => e.addEventListener("input", () => { con.parcelas[Number(e.dataset.idx)].parc = e.value; updateContratoPreview(); touchProjeto(); }));
@@ -1198,7 +1983,7 @@ async function executarGeracaoDocumento(tipo, formato) {
   }
 }
 
-function mostrarResultadoDocumentoModal(titulo, arquivos) {
+export function mostrarResultadoDocumentoModal(titulo, arquivos) {
   const backdrop = document.getElementById("modal-doc-result");
   const titleEl = document.getElementById("modal-doc-title");
   const msgEl = document.getElementById("modal-doc-msg");
@@ -1237,9 +2022,12 @@ let cfgDraft = null;
 let cfgPane = "empresa";
 let cfgDriveMeta = { driveExiste: false, drivePaiExiste: false };
 
-export async function openConfigModal() {
+export async function openConfigModal(paneOverride = null) {
   const backdrop = document.getElementById("modal-config");
   if (!backdrop) return;
+  if (typeof paneOverride === "string" && paneOverride) {
+    cfgPane = paneOverride;
+  }
   try {
     const res = await carregarConfigAPI();
     if (res.ok && res.config) {
@@ -1265,6 +2053,7 @@ function renderConfigBody() {
   const num = cfgDraft.numeracao || (cfgDraft.numeracao = {});
   const orcP = cfgDraft.orcamentoPadrao || (cfgDraft.orcamentoPadrao = {});
   const conP = cfgDraft.contratoPadrao || (cfgDraft.contratoPadrao = {});
+  const iaCfg = cfgDraft.ia || (cfgDraft.ia = { provedor: "gemini", modelo: "gemini-2.5-flash", apiKey: "", instrucoesExtras: "" });
 
   if (cfgPane === "empresa") {
     body.innerHTML = `
@@ -1277,8 +2066,9 @@ function renderConfigBody() {
         <div class="doc-grid-3">
           <label class="fld"><span>CNPJ</span><input type="text" id="cfg-emp-cnpj" value="${escapeHtml(emp.cnpj || "")}"></label>
           <label class="fld"><span>Telefone</span><input type="text" id="cfg-emp-tel" value="${escapeHtml(emp.telefone || "")}"></label>
-          <label class="fld"><span>Arquivo Logo Padrão</span><input type="text" id="cfg-emp-logo" value="${escapeHtml(emp.logoPadrao || "")}"></label>
+          <label class="fld"><span>Instagram (Apresentação)</span><input type="text" id="cfg-emp-insta" value="${escapeHtml(emp.instagram || "")}" placeholder="@suamarcenaria"></label>
         </div>
+        <label class="fld"><span>Arquivo Logo Padrão</span><input type="text" id="cfg-emp-logo" value="${escapeHtml(emp.logoPadrao || "")}"></label>
         <div class="doc-grid-2">
           <label class="fld"><span>Endereço</span><input type="text" id="cfg-emp-end" value="${escapeHtml(emp.endereco || "")}"></label>
           <label class="fld"><span>Bairro</span><input type="text" id="cfg-emp-bai" value="${escapeHtml(emp.bairro || "")}"></label>
@@ -1309,6 +2099,7 @@ function renderConfigBody() {
     bind("cfg-emp-raz", emp, "razaoSocial");
     bind("cfg-emp-cnpj", emp, "cnpj");
     bind("cfg-emp-tel", emp, "telefone");
+    bind("cfg-emp-insta", emp, "instagram");
     bind("cfg-emp-logo", emp, "logoPadrao");
     bind("cfg-emp-end", emp, "endereco");
     bind("cfg-emp-bai", emp, "bairro");
@@ -1330,8 +2121,9 @@ function renderConfigBody() {
           <input type="text" id="cfg-drv-pasta" value="${escapeHtml(drive.pastaBase || "")}">
         </label>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span id="cfg-drv-status" class="doc-alert ${cfgDriveMeta.driveExiste ? "ok" : "warn"}" style="flex:1;">
-            ${cfgDriveMeta.driveExiste ? "Pasta do Drive encontrada e pronta." : "Pasta ainda não existe neste caminho."}
+          <span id="cfg-drv-status" class="doc-alert ${cfgDriveMeta.driveExiste ? "ok" : "warn"}" style="flex:1;display:inline-flex;align-items:center;gap:8px;">
+            ${cfgDriveMeta.driveExiste ? iconSvg("checkCircle") : iconSvg("warn")}
+            <span>${cfgDriveMeta.driveExiste ? "Pasta do Drive encontrada e pronta." : "Pasta ainda não existe neste caminho."}</span>
           </span>
           ${(!cfgDriveMeta.driveExiste && cfgDriveMeta.drivePaiExiste) ? `<button type="button" class="btn-outline btn-sm" id="cfg-btn-criar-drv">Criar pasta no Drive</button>` : ""}
         </div>
@@ -1374,14 +2166,107 @@ function renderConfigBody() {
         emit("toast", { msg: r.error || "Erro ao criar pasta.", type: "err" });
       }
     });
+  } else if (cfgPane === "ia") {
+    if (!Array.isArray(orcP.modelosAmbiente)) orcP.modelosAmbiente = [];
+    body.innerHTML = `
+      <div class="doc-card">
+        <div class="doc-card-head"><span>IA Olhando as Fotos da Apresentação (Google Gemini)</span></div>
+        <div class="doc-alert ok" style="font-size:12.5px;">
+          Com uma chave gratuita do Google AI Studio (<b>aistudio.google.com/apikey</b>), o botão <b>Gerar pelas fotos (IA)</b> lê as imagens de cada slide da Apresentação e escreve as descrições seguindo o padrão do seu estúdio.
+        </div>
+        <div class="doc-grid-3">
+          <label class="fld">
+            <span>Modelo Gemini</span>
+            <select id="cfg-ia-mod">
+              <option value="gemini-2.5-flash" ${(iaCfg.modelo || "gemini-2.5-flash") === "gemini-2.5-flash" ? "selected" : ""}>gemini-2.5-flash (Rápido / Econômico)</option>
+              <option value="gemini-2.5-pro" ${iaCfg.modelo === "gemini-2.5-pro" ? "selected" : ""}>gemini-2.5-pro (Mais detalhado)</option>
+            </select>
+          </label>
+          <label class="fld" style="grid-column: span 2;">
+            <span>Chave da API Gemini</span>
+            <div style="display:flex;gap:6px;">
+              <input type="password" id="cfg-ia-key" value="${escapeHtml(iaCfg.apiKey || "")}" placeholder="Cole aqui sua chave AIza..." style="flex:1;">
+              <button type="button" class="btn-outline btn-sm" id="cfg-ia-test">Testar chave</button>
+            </div>
+          </label>
+        </div>
+        <label class="fld">
+          <span>Instruções extras para a IA (opcional)</span>
+          <textarea id="cfg-ia-extra" style="min-height:54px;" placeholder="Ex.: Sempre citar espessura 18mm nos tamponamentos; diferenciar puxador cava de gola...">${escapeHtml(iaCfg.instrucoesExtras || "")}</textarea>
+        </label>
+      </div>
+
+      <div class="doc-card">
+        <div class="doc-card-head">
+          <span>Modelos Offline por Ambiente (${orcP.modelosAmbiente.length})</span>
+          <button type="button" class="btn-outline btn-xs" id="cfg-mod-add">${iconSvg("plus")}<span>Novo Modelo</span></button>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);">Usados instantaneamente sem internet quando você clica em <b>Puxar da Apresentação</b> no Orçamento.</div>
+        <div id="cfg-modelos-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>`;
+
+    document.getElementById("cfg-ia-mod")?.addEventListener("change", e => { iaCfg.modelo = e.target.value; });
+    document.getElementById("cfg-ia-key")?.addEventListener("input", e => { iaCfg.apiKey = e.target.value.trim(); });
+    document.getElementById("cfg-ia-extra")?.addEventListener("input", e => { iaCfg.instrucoesExtras = e.target.value; });
+    document.getElementById("cfg-ia-test")?.addEventListener("click", async () => {
+      const btn = document.getElementById("cfg-ia-test");
+      if (btn) { btn.disabled = true; btn.textContent = "Testando..."; }
+      try {
+        const res = await testarIaAPI(iaCfg.apiKey || "", iaCfg.modelo || "gemini-2.5-flash");
+        emit("toast", { msg: res.msg || (res.ok ? "Chave válida!" : "Falha no teste."), type: res.ok ? "ok" : "err" });
+      } catch (err) {
+        emit("toast", { msg: "Erro ao testar chave: " + err.message, type: "err" });
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Testar chave"; }
+      }
+    });
+
+    const renderModelos = () => {
+      const mBox = document.getElementById("cfg-modelos-list");
+      if (!mBox) return;
+      mBox.innerHTML = (orcP.modelosAmbiente || []).map((m, i) => `
+        <div class="orc-mod-row">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" class="cfg-mod-tit" data-i="${i}" value="${escapeHtml(m.titulo || "")}" placeholder="Nome (ex.: Sala / Home)" style="flex:1 1 160px;font-weight:600;">
+            <input type="text" class="cfg-mod-kw" data-i="${i}" value="${escapeHtml(m.palavrasChave || "")}" placeholder="Palavras-chave separadas por vírgula" style="flex:2 1 240px;font-size:12px;">
+            <button type="button" class="btn-danger-outline btn-xs cfg-mod-del" data-i="${i}" title="Remover modelo">${iconSvg("trash")}</button>
+          </div>
+          <textarea class="cfg-mod-txt" data-i="${i}" style="min-height:48px;">${escapeHtml(m.texto || "")}</textarea>
+        </div>`).join("");
+      mBox.querySelectorAll(".cfg-mod-tit").forEach(el => el.addEventListener("input", () => { orcP.modelosAmbiente[Number(el.dataset.i)].titulo = el.value; }));
+      mBox.querySelectorAll(".cfg-mod-kw").forEach(el => el.addEventListener("input", () => { orcP.modelosAmbiente[Number(el.dataset.i)].palavrasChave = el.value; }));
+      mBox.querySelectorAll(".cfg-mod-txt").forEach(el => el.addEventListener("input", () => { orcP.modelosAmbiente[Number(el.dataset.i)].texto = el.value; }));
+      mBox.querySelectorAll(".cfg-mod-del").forEach(el => el.addEventListener("click", () => {
+        orcP.modelosAmbiente.splice(Number(el.dataset.i), 1);
+        renderModelos();
+      }));
+    };
+    renderModelos();
+    document.getElementById("cfg-mod-add")?.addEventListener("click", () => {
+      orcP.modelosAmbiente.push({ id: uid("mod"), titulo: "Novo Ambiente", palavrasChave: "", texto: FALLBACK_MODELO_ORC });
+      renderModelos();
+    });
   } else {
     body.innerHTML = `
       <div class="doc-card">
-        <div class="doc-card-head"><span>Padrão de Validade e OBS do Orçamento</span></div>
-        <label class="fld" style="max-width:180px;">
-          <span>Validade padrão (dias)</span>
-          <input type="number" min="1" id="cfg-orc-val" value="${escapeHtml(String(orcP.validadeDias || 7))}">
-        </label>
+        <div class="doc-card-head"><span>Padrão de Validade, Acessórios e OBS do Orçamento</span></div>
+        <div class="doc-grid-3">
+          <label class="fld">
+            <span>Validade padrão (dias)</span>
+            <input type="number" min="1" id="cfg-orc-val" value="${escapeHtml(String(orcP.validadeDias || 7))}">
+          </label>
+          <label class="fld">
+            <span>LED por metro padrão (R$/m)</span>
+            <input type="number" min="0" step="10" id="cfg-orc-led" value="${escapeHtml(String(orcP.valorLedMetro ?? 500))}">
+          </label>
+          <label class="fld">
+            <span>Multiplicador padrão do Vidro</span>
+            <select id="cfg-orc-vidro-mult">
+              <option value="2" ${Number(orcP.multiplicadorVidroPadrao ?? 2) !== 1 ? "selected" : ""}>×2 (Padrão)</option>
+              <option value="1" ${Number(orcP.multiplicadorVidroPadrao ?? 2) === 1 ? "selected" : ""}>×1 (Líquido)</option>
+            </select>
+          </label>
+        </div>
         <div id="cfg-orc-obs" class="doc-check-list"></div>
       </div>
       <div class="doc-card">
@@ -1390,6 +2275,13 @@ function renderConfigBody() {
       </div>`;
 
     document.getElementById("cfg-orc-val")?.addEventListener("input", e => { orcP.validadeDias = parseInt(e.target.value || "7", 10) || 7; });
+    document.getElementById("cfg-orc-led")?.addEventListener("input", e => {
+      const v = parseFloat(e.target.value);
+      orcP.valorLedMetro = Number.isFinite(v) && v >= 0 ? v : 500;
+    });
+    document.getElementById("cfg-orc-vidro-mult")?.addEventListener("change", e => {
+      orcP.multiplicadorVidroPadrao = Number(e.target.value) === 1 ? 1 : 2;
+    });
     const oBox = document.getElementById("cfg-orc-obs");
     if (oBox) {
       oBox.innerHTML = (orcP.obsItens || []).map((o, i) => `
@@ -1415,36 +2307,359 @@ function renderConfigBody() {
 }
 
 // =============================================================================
+// Base de Preços (Referência Rápida Interna em config.json)
+// =============================================================================
+
+const TP_CAT_LABELS = {
+  vidro: "Vidro / Espelho",
+  metalon: "Metalon",
+  extra: "Extras / Serviços"
+};
+
+const tpState = {
+  targetIdx: null,
+  targetCat: null,
+  catFilter: "todas",
+  query: "",
+  editingId: null,
+  formOpen: false
+};
+
+function getTabelaPrecos() {
+  if (!state.config || typeof state.config !== "object") state.config = {};
+  if (!Array.isArray(state.config.tabelaPrecos)) state.config.tabelaPrecos = [];
+  return state.config.tabelaPrecos;
+}
+
+async function persistTabelaPrecos() {
+  if (!state.serverMode) return true;
+  try {
+    const res = await salvarConfigAPI(state.config);
+    if (res.ok && res.config) {
+      state.config = res.config;
+      return true;
+    }
+    emit("toast", { msg: res.error || "Erro ao salvar Base de Preços.", type: "err" });
+  } catch (err) {
+    emit("toast", { msg: "Erro ao salvar Base de Preços: " + err.message, type: "err" });
+  }
+  return false;
+}
+
+function compactMedidaBusca(str) {
+  return normTextoSemAcento(str)
+    .replace(/×/g, "x")
+    .replace(/[,\.\s]+/g, "")
+    .replace(/(^|x)0+(?=\d)/g, "$1");
+}
+
+function matchTabelaItem(item, query) {
+  const qRaw = String(query || "").trim();
+  if (!qRaw) return true;
+  const qNorm = normTextoSemAcento(qRaw);
+  const qComp = compactMedidaBusca(qRaw);
+  const catLabel = TP_CAT_LABELS[item.categoria] || item.categoria || "";
+  const full = `${item.nome || ""} ${item.medida || ""} ${item.obs || ""} ${catLabel}`;
+  if (normTextoSemAcento(full).includes(qNorm)) return true;
+  if (qComp && compactMedidaBusca(full).includes(qComp)) return true;
+  return false;
+}
+
+export async function openTabelaPrecosModal(opts = {}) {
+  const backdrop = document.getElementById("modal-tabela-precos");
+  if (!backdrop) return;
+  if (state.serverMode) {
+    try {
+      const res = await carregarConfigAPI();
+      if (res.ok && res.config) state.config = res.config;
+    } catch { /* ignore */ }
+  }
+  const hasIdx = opts.itemIdx !== undefined && opts.itemIdx !== null && state.projeto?.orcamento?.itens?.[opts.itemIdx];
+  tpState.targetIdx = hasIdx ? Number(opts.itemIdx) : null;
+  tpState.targetCat = hasIdx && opts.categoria && opts.categoria !== "todas" ? opts.categoria : null;
+  tpState.catFilter = tpState.targetCat || "todas";
+  tpState.query = "";
+  tpState.editingId = null;
+  tpState.formOpen = false;
+
+  const searchInp = document.getElementById("tp-search");
+  if (searchInp) searchInp.value = "";
+  renderTabelaPrecosModal();
+  backdrop.classList.add("open");
+  setTimeout(() => searchInp?.focus(), 40);
+}
+
+function closeTabelaPrecosModal() {
+  document.getElementById("modal-tabela-precos")?.classList.remove("open");
+}
+
+function openTpForm(item = null) {
+  const box = document.getElementById("tp-form-box");
+  if (!box) return;
+  tpState.formOpen = true;
+  tpState.editingId = item ? item.id : null;
+  box.style.display = "flex";
+  const tit = document.getElementById("tp-form-title");
+  if (tit) tit.textContent = item ? "Editar item de referência" : "Novo item de referência";
+
+  const cat = item?.categoria || (tpState.catFilter !== "todas" ? tpState.catFilter : "vidro");
+  const tipoDefault = cat === "vidro" ? "liquido" : "final";
+  document.getElementById("tp-f-cat").value = cat;
+  document.getElementById("tp-f-nome").value = item?.nome || "";
+  document.getElementById("tp-f-medida").value = item?.medida || "";
+  document.getElementById("tp-f-valor").value = item?.valor !== undefined && item?.valor !== null ? String(item.valor) : "";
+  document.getElementById("tp-f-tipo").value = item?.tipoValor || tipoDefault;
+  document.getElementById("tp-f-obs").value = item?.obs || "";
+  document.getElementById("tp-f-nome")?.focus();
+}
+
+function closeTpForm() {
+  tpState.formOpen = false;
+  tpState.editingId = null;
+  const box = document.getElementById("tp-form-box");
+  if (box) box.style.display = "none";
+}
+
+function renderTabelaPrecosModal() {
+  const lista = getTabelaPrecos();
+  const ctxBar = document.getElementById("tp-context-bar");
+  const pillsEl = document.getElementById("tp-cat-pills");
+  const listEl = document.getElementById("tp-list");
+  if (!listEl) return;
+
+  const targetItem = tpState.targetIdx !== null ? state.projeto?.orcamento?.itens?.[tpState.targetIdx] : null;
+  if (ctxBar) {
+    if (targetItem) {
+      const amb = targetItem.titulo || targetItem.ambiente || `Ambiente #${tpState.targetIdx + 1}`;
+      const campoTxt = tpState.targetCat ? ` · Campo: <b>${escapeHtml(TP_CAT_LABELS[tpState.targetCat] || tpState.targetCat)}</b>` : "";
+      ctxBar.style.display = "flex";
+      ctxBar.innerHTML = `
+        <span>Inserindo em: <b>${escapeHtml(amb)}</b>${campoTxt}</span>
+        <button type="button" class="btn-outline btn-xs" id="tp-btn-all-cats">Ver todas categorias</button>`;
+      document.getElementById("tp-btn-all-cats")?.addEventListener("click", () => {
+        tpState.catFilter = "todas";
+        renderTabelaPrecosModal();
+      });
+    } else {
+      ctxBar.style.display = "none";
+      ctxBar.innerHTML = "";
+    }
+  }
+
+  if (pillsEl) {
+    const cats = [
+      ["todas", "Todas"],
+      ["vidro", "Vidro / Espelho"],
+      ["metalon", "Metalon"],
+      ["extra", "Extras / Serviços"]
+    ];
+    pillsEl.innerHTML = cats.map(([k, lbl]) => `
+      <button type="button" class="tp-cat-pill ${tpState.catFilter === k ? "active" : ""}" data-cat="${k}">${escapeHtml(lbl)}</button>`).join("");
+    pillsEl.querySelectorAll(".tp-cat-pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        tpState.catFilter = btn.dataset.cat || "todas";
+        renderTabelaPrecosModal();
+      });
+    });
+  }
+
+  const filtrados = lista.filter(it => {
+    if (tpState.catFilter !== "todas" && it.categoria !== tpState.catFilter) return false;
+    return matchTabelaItem(it, tpState.query);
+  });
+
+  if (!filtrados.length) {
+    listEl.innerHTML = `<div class="doc-alert warn">Nenhum item encontrado${tpState.query ? ` para "<b>${escapeHtml(tpState.query)}</b>"` : ""}. Clique em <b>+ Novo item</b> para cadastrar uma medida e valor de referência.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtrados.map(it => {
+    const catLbl = TP_CAT_LABELS[it.categoria] || it.categoria || "Extra";
+    const valNum = Math.max(0, parseNumBR(it.valor));
+    const ehLiq = it.tipoValor === "liquido";
+    const hintDobro = ehLiq ? `<span class="tp-hint-mult">×2 = ${formatarBRL(round2(valNum * 2))}</span>` : "";
+    return `
+      <div class="tp-row" data-id="${escapeHtml(it.id)}">
+        <div class="tp-row-main">
+          <div class="tp-row-top">
+            <span class="pill-tag tp-cat-tag tp-cat-${escapeHtml(it.categoria || "extra")}">${escapeHtml(catLbl)}</span>
+            <span class="tp-row-name">${escapeHtml(it.nome || "Sem nome")}</span>
+            ${it.medida ? `<span class="tp-medida-badge">${escapeHtml(it.medida)}</span>` : ""}
+          </div>
+          ${(it.obs || it.atualizadoEm) ? `
+          <div class="tp-row-meta">
+            ${it.obs ? `<span>${escapeHtml(it.obs)}</span>` : ""}
+            ${it.atualizadoEm ? `<span>Atualizado em ${escapeHtml(it.atualizadoEm)}</span>` : ""}
+          </div>` : ""}
+        </div>
+        <div class="tp-row-price">
+          <div class="tp-price-val">${ehLiq ? "Líq. " : ""}${formatarBRL(valNum)}</div>
+          ${hintDobro}
+        </div>
+        <div class="tp-row-actions">
+          ${targetItem ? `
+            <input type="number" min="0.5" step="0.5" value="1" class="tp-qty" title="Quantidade">
+            <button type="button" class="btn-primary btn-xs tp-use-btn" data-id="${escapeHtml(it.id)}">+ Somar</button>
+          ` : ""}
+          <button type="button" class="btn-outline btn-xs tp-edit-btn" data-id="${escapeHtml(it.id)}">Editar</button>
+          <button type="button" class="btn-danger-outline btn-xs tp-del-btn" data-id="${escapeHtml(it.id)}" title="Excluir da base">${iconSvg("trash")}</button>
+        </div>
+      </div>`;
+  }).join("");
+
+  listEl.querySelectorAll(".tp-use-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const refId = btn.dataset.id;
+      const ref = getTabelaPrecos().find(x => x.id === refId);
+      const orcIt = tpState.targetIdx !== null ? state.projeto?.orcamento?.itens?.[tpState.targetIdx] : null;
+      if (!ref || !orcIt) return;
+      const row = btn.closest(".tp-row");
+      const qtyRaw = parseNumBR(row?.querySelector(".tp-qty")?.value);
+      const qty = qtyRaw > 0 ? qtyRaw : 1;
+      const addVal = round2(Math.max(0, parseNumBR(ref.valor)) * qty);
+      const ac = ensureAcessoriosObj(orcIt);
+      const dest = tpState.targetCat || ref.categoria || "extra";
+      if (dest === "vidro") {
+        ac.vidroLiquido = round2(Math.max(0, parseNumBR(ac.vidroLiquido)) + addVal);
+      } else if (dest === "metalon") {
+        ac.metalonValor = round2(Math.max(0, parseNumBR(ac.metalonValor)) + addVal);
+      } else {
+        const qtyPrefix = qty !== 1 ? `${qty}× ` : "";
+        const medSuf = ref.medida && ref.medida !== "Padrão" ? ` (${ref.medida})` : "";
+        ac.extras.push({ id: uid("ext"), nome: `${qtyPrefix}${ref.nome || "Extra"}${medSuf}`, valor: addVal });
+      }
+      recalcularValorItem(orcIt);
+      syncContratoTotalsFromOrcamento();
+      expandedAcessoriosIds.clear();
+      expandedAcessoriosIds.add(orcIt.id);
+      closeTabelaPrecosModal();
+      renderOrcamento();
+      touchProjeto();
+      const amb = orcIt.titulo || orcIt.ambiente || "ambiente";
+      emit("toast", { msg: `+ ${formatarBRL(addVal)} (${ref.nome}) somado em ${amb}.`, type: "ok" });
+    });
+  });
+
+  listEl.querySelectorAll(".tp-edit-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const item = getTabelaPrecos().find(x => x.id === btn.dataset.id);
+      if (item) openTpForm(item);
+    });
+  });
+
+  listEl.querySelectorAll(".tp-del-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const arr = getTabelaPrecos();
+      const idx = arr.findIndex(x => x.id === btn.dataset.id);
+      if (idx < 0) return;
+      arr.splice(idx, 1);
+      await persistTabelaPrecos();
+      renderTabelaPrecosModal();
+      emit("toast", { msg: "Item removido da Base de Preços.", type: "ok" });
+    });
+  });
+}
+
+function initTabelaPrecosModal() {
+  const backdrop = document.getElementById("modal-tabela-precos");
+  if (!backdrop) return;
+  document.getElementById("btn-tp-close-x")?.addEventListener("click", closeTabelaPrecosModal);
+  document.getElementById("btn-tp-close")?.addEventListener("click", closeTabelaPrecosModal);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeTabelaPrecosModal();
+  });
+  document.getElementById("tp-search")?.addEventListener("input", (e) => {
+    tpState.query = e.target.value;
+    renderTabelaPrecosModal();
+  });
+  document.getElementById("tp-btn-novo")?.addEventListener("click", () => openTpForm(null));
+  document.getElementById("tp-f-cancel")?.addEventListener("click", closeTpForm);
+  document.getElementById("tp-f-cat")?.addEventListener("change", (e) => {
+    const tipoSel = document.getElementById("tp-f-tipo");
+    if (tipoSel) tipoSel.value = e.target.value === "vidro" ? "liquido" : "final";
+  });
+  document.getElementById("tp-f-save")?.addEventListener("click", async () => {
+    const nome = String(document.getElementById("tp-f-nome")?.value || "").trim();
+    const medida = String(document.getElementById("tp-f-medida")?.value || "").trim();
+    const categoria = document.getElementById("tp-f-cat")?.value || "vidro";
+    const tipoValor = document.getElementById("tp-f-tipo")?.value || "final";
+    const valor = round2(Math.max(0, parseNumBR(document.getElementById("tp-f-valor")?.value)));
+    const obs = String(document.getElementById("tp-f-obs")?.value || "").trim();
+    if (!nome) {
+      emit("toast", { msg: "Informe o nome/descrição do item.", type: "warn" });
+      document.getElementById("tp-f-nome")?.focus();
+      return;
+    }
+    const lista = getTabelaPrecos();
+    const reg = {
+      id: tpState.editingId || uid("ref"),
+      categoria,
+      nome,
+      medida,
+      valor,
+      tipoValor,
+      obs,
+      atualizadoEm: hojeDDMMYYYY()
+    };
+    if (tpState.editingId) {
+      const idx = lista.findIndex(x => x.id === tpState.editingId);
+      if (idx >= 0) lista[idx] = reg;
+      else lista.unshift(reg);
+    } else {
+      lista.unshift(reg);
+    }
+    const saved = await persistTabelaPrecos();
+    closeTpForm();
+    renderTabelaPrecosModal();
+    if (saved) emit("toast", { msg: "Item salvo na Base de Preços.", type: "ok" });
+  });
+}
+
+// =============================================================================
 // Troca de Abas & Inicialização
 // =============================================================================
 
 export function setActiveTab(tab) {
-  state.activeTab = tab === "orcamento" || tab === "contrato" ? tab : "detalhamento";
+  let targetTab = (tab === "clientes" || tab === "orcamento" || tab === "contrato" || tab === "apresentacao") ? tab : "detalhamento";
+  if (state.serverMode && !state.hasProject && targetTab !== "clientes") {
+    emit("toast", { msg: "Abra ou crie um cliente primeiro.", type: "warn" });
+    targetTab = "clientes";
+  }
+  state.activeTab = targetTab;
   const shell = document.querySelector(".app-shell");
   const detView = document.getElementById("detalhamento-view");
+  const vCli = document.getElementById("view-clientes");
   const vOrc = document.getElementById("view-orcamento");
   const vCon = document.getElementById("view-contrato");
+  const vAp = document.getElementById("view-apresentacao");
   const btnExp = document.getElementById("btn-exportar-pdf");
   const topTitle = document.getElementById("topbar-title");
 
   const isDet = state.activeTab === "detalhamento";
   shell?.classList.toggle("tab-doc", !isDet);
   detView?.classList.toggle("hidden", !isDet);
+  vCli?.classList.toggle("hidden", state.activeTab !== "clientes");
   vOrc?.classList.toggle("hidden", state.activeTab !== "orcamento");
   vCon?.classList.toggle("hidden", state.activeTab !== "contrato");
+  vAp?.classList.toggle("hidden", state.activeTab !== "apresentacao");
   if (btnExp) btnExp.style.display = isDet ? "" : "none";
 
   const titles = {
+    clientes: "Meus Clientes",
     detalhamento: "Detalhamento",
     orcamento: "Orçamento",
-    contrato: "Contrato"
+    contrato: "Contrato",
+    apresentacao: "Apresentação"
   };
   if (topTitle) topTitle.textContent = titles[state.activeTab] || "Detalhamento";
 
   document.querySelectorAll(".nav-item[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === state.activeTab));
+  document.getElementById("btn-meus-clientes")?.classList.toggle("active", state.activeTab === "clientes");
 
-  if (state.activeTab === "orcamento") renderOrcamento();
+  if (state.activeTab === "clientes") renderClientesHome();
+  else if (state.activeTab === "orcamento") renderOrcamento();
   else if (state.activeTab === "contrato") renderContrato();
+  else if (state.activeTab === "apresentacao") renderApresentacao();
 }
 
 export async function initDocumentos() {
@@ -1454,12 +2669,13 @@ export async function initDocumentos() {
       if (res.ok && res.config) state.config = res.config;
     } catch { /* ignore */ }
   }
-  ensureDocStructures();
+  if (state.hasProject) ensureDocStructures();
 
   document.querySelectorAll(".nav-item[data-tab]").forEach(btn => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
 
+  initTabelaPrecosModal();
   document.getElementById("btn-config")?.addEventListener("click", openConfigModal);
   const closeCfg = () => document.getElementById("modal-config")?.classList.remove("open");
   document.getElementById("btn-cfg-close-x")?.addEventListener("click", closeCfg);
@@ -1481,6 +2697,7 @@ export async function initDocumentos() {
         closeCfg();
         if (state.activeTab === "orcamento") renderOrcamento();
         if (state.activeTab === "contrato") renderContrato();
+        if (state.activeTab === "apresentacao") renderApresentacao();
         emit("toast", { msg: "Configurações salvas em config.json.", type: "ok" });
       } else {
         emit("toast", { msg: res.error || "Erro ao salvar configurações.", type: "err" });

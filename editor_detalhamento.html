@@ -27,23 +27,35 @@
 
     <div class="nav-scroll">
       <div class="nav-section-label">NAVEGAÇÃO</div>
-      <nav class="nav-list" role="tablist" aria-label="Módulos do projeto">
-        <button type="button" class="nav-item active" id="tab-detalhamento" data-tab="detalhamento">
-          <span class="nav-ic" id="nav-ic-det"></span>
-          <span class="nav-lbl">Detalhamento</span>
+      <nav class="nav-list" id="nav-tabs-list" role="tablist" aria-label="Módulos do projeto">
+        <button type="button" class="nav-item" id="tab-apresentacao" data-tab="apresentacao" draggable="true" title="Clique para abrir ou arraste para reordenar">
+          <span class="nav-ic" id="nav-ic-ap"></span>
+          <span class="nav-lbl">Apresentação</span>
+          <span class="nav-drag-handle" aria-hidden="true"></span>
         </button>
-        <button type="button" class="nav-item" id="tab-orcamento" data-tab="orcamento">
+        <button type="button" class="nav-item" id="tab-orcamento" data-tab="orcamento" draggable="true" title="Clique para abrir ou arraste para reordenar">
           <span class="nav-ic" id="nav-ic-orc"></span>
           <span class="nav-lbl">Orçamento</span>
+          <span class="nav-drag-handle" aria-hidden="true"></span>
         </button>
-        <button type="button" class="nav-item" id="tab-contrato" data-tab="contrato">
+        <button type="button" class="nav-item" id="tab-contrato" data-tab="contrato" draggable="true" title="Clique para abrir ou arraste para reordenar">
           <span class="nav-ic" id="nav-ic-con"></span>
           <span class="nav-lbl">Contrato</span>
+          <span class="nav-drag-handle" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="nav-item active" id="tab-detalhamento" data-tab="detalhamento" draggable="true" title="Clique para abrir ou arraste para reordenar">
+          <span class="nav-ic" id="nav-ic-det"></span>
+          <span class="nav-lbl">Detalhamento</span>
+          <span class="nav-drag-handle" aria-hidden="true"></span>
         </button>
       </nav>
 
       <div class="nav-section-label">PROJETO</div>
       <div class="nav-list">
+        <button type="button" class="nav-item" id="btn-meus-clientes" title="Voltar para a tela inicial de clientes">
+          <span class="nav-ic" id="nav-ic-clientes"></span>
+          <span class="nav-lbl">Meus Clientes</span>
+        </button>
         <button type="button" class="nav-item" id="btn-abrir" title="Abrir arquivo projeto.json">
           <span class="nav-ic" id="nav-ic-abrir"></span>
           <span class="nav-lbl">Abrir projeto</span>
@@ -90,6 +102,7 @@
             <p class="hero-sub">Organize as vistas por ambiente, edite medidas vetoriais e exporte o PDF técnico selecionado.</p>
           </div>
           <div class="hero-actions">
+            <button type="button" id="btn-importar-promob" class="btn-outline btn-sm" title="Puxar medidas do Promob (.sav/.promob) + prints técnicos para este cliente">Importar do Promob</button>
             <button type="button" id="btn-hero-new-sheet" class="btn-primary" title="Criar nova prancha em branco">Nova prancha</button>
           </div>
         </section>
@@ -167,7 +180,10 @@
       <div class="stage-viewport" id="stage-viewport">
         <div id="empty-preview-msg" class="empty-preview" style="display:none;">
           <div class="empty-preview-title">Nenhuma prancha selecionada</div>
-          <div class="empty-preview-sub">Marque pelo menos uma caixinha na barra lateral esquerda para visualizar e exportar em PDF.</div>
+          <div class="empty-preview-sub">Marque pelo menos uma caixinha na barra lateral esquerda ou importe as medidas e prints direto do Promob quando o cliente fechar o contrato.</div>
+          <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" id="btn-empty-importar-promob" class="btn-primary btn-sm">Importar do Promob</button>
+          </div>
         </div>
         <div class="sheet-frame" id="sheet-frame">
           <svg id="sheet-svg" viewBox="0 0 297 210" xmlns="http://www.w3.org/2000/svg">
@@ -328,30 +344,175 @@
   </footer>
   </div> <!-- /.detalhamento-view -->
 
+  <!-- Tela Inicial: Meus Clientes -->
+  <section id="view-clientes" class="doc-page hidden" aria-label="Meus Clientes"></section>
+
   <!-- Aba Orçamento -->
-  <section id="view-orcamento" class="doc-workspace hidden" aria-label="Orçamento"></section>
+  <section id="view-orcamento" class="doc-page hidden" aria-label="Orçamento"></section>
 
   <!-- Aba Contrato -->
-  <section id="view-contrato" class="doc-workspace hidden" aria-label="Contrato"></section>
+  <section id="view-contrato" class="doc-page hidden" aria-label="Contrato"></section>
+
+  <!-- Aba Apresentação -->
+  <section id="view-apresentacao" class="doc-page hidden" aria-label="Apresentação"></section>
   </div> <!-- /.app-main -->
 </div> <!-- /.app-shell -->
+
+<!-- Modal Novo Cliente -->
+<div class="modal-backdrop" id="modal-novo-cliente">
+  <div class="modal-box">
+    <div class="modal-title">Novo Cliente</div>
+    <div class="modal-msg" style="margin-bottom:10px;">Comece pela Apresentação e Orçamento — você só vai precisar do arquivo do Promob lá no final, quando fechar a venda.</div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <label class="fld">
+        <span>Nome do cliente</span>
+        <input type="text" id="nc-cliente" placeholder="Ex.: Lázaro Silva">
+      </label>
+      <label class="fld">
+        <span>Pasta do cliente no computador</span>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="nc-pasta" placeholder="Ex.: D:\Desktop\Arquivos trabalho\1-DF Móveis\2026\12-dezembro\Lazaro" style="flex:1;">
+          <button type="button" class="btn-outline btn-sm" id="nc-btn-browse">Procurar...</button>
+        </div>
+      </label>
+    </div>
+    <div class="modal-actions" style="margin-top:14px;">
+      <button type="button" class="btn-outline" id="nc-btn-cancel">Cancelar</button>
+      <button type="button" class="btn-primary" id="nc-btn-create">Criar e Abrir Apresentação</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Importar do Promob (Detalhamento) -->
+<div class="modal-backdrop" id="modal-importar-promob">
+  <div class="modal-box modal-lg">
+    <div class="modal-title">Importar Detalhamento do Promob</div>
+    <div class="modal-msg" id="ip-desc">Lê o arquivo <code>.sav</code> / <code>.promob</code> e os prints técnicos para gerar as pranchas com cotas automáticas. Sua Apresentação, Orçamento e Contrato continuam intactos.</div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <label class="fld">
+        <span>Arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
+        <select id="ip-sav-sel" style="display:none;margin-bottom:4px;"></select>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="ip-sav-path" placeholder="Deixe vazio para localizar automaticamente ou selecione o arquivo..." style="flex:1;">
+          <button type="button" class="btn-outline btn-sm" id="ip-btn-sav-browse">Procurar...</button>
+        </div>
+      </label>
+      <label class="fld">
+        <span>Pasta dos prints técnicos</span>
+        <select id="ip-prints-sel" style="display:none;margin-bottom:4px;"></select>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="ip-prints-dir" placeholder="Deixe vazio para detectar ou escolha a pasta de prints..." style="flex:1;">
+          <button type="button" class="btn-outline btn-sm" id="ip-btn-prints-browse">Procurar...</button>
+        </div>
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;margin-top:2px;">
+        <input type="checkbox" id="ip-usar-orc" checked>
+        <span>Puxar textos de acabamento (OBS do carimbo) do Orçamento / Contrato deste cliente</span>
+      </label>
+    </div>
+    <div class="modal-actions" style="margin-top:14px;">
+      <button type="button" class="btn-outline" id="ip-btn-cancel">Cancelar</button>
+      <button type="button" class="btn-primary" id="ip-btn-run">Gerar Pranchas de Detalhamento</button>
+    </div>
+  </div>
+</div>
 
 <!-- Modal de Configurações -->
 <div class="modal-backdrop" id="modal-config">
   <div class="modal-box modal-xl">
     <div class="modal-head-row">
-      <div class="modal-title">Configurações do Sistema</div>
+      <div>
+        <div class="hero-eyebrow" style="margin-bottom:2px;">PREFERÊNCIAS GLOBAIS</div>
+        <div class="modal-title">Configurações do Sistema</div>
+      </div>
       <button type="button" class="btn-outline btn-sm" id="btn-cfg-close-x">Fechar</button>
     </div>
     <div class="cfg-tabs" id="cfg-tabs">
       <button type="button" class="cfg-tab active" data-cfg-pane="empresa">Empresa e Conta</button>
       <button type="button" class="cfg-tab" data-cfg-pane="drive">Google Drive e Pedido</button>
       <button type="button" class="cfg-tab" data-cfg-pane="padroes">OBS Orçamento &amp; Cláusulas Contrato</button>
+      <button type="button" class="cfg-tab" data-cfg-pane="ia">Modelos &amp; IA Orçamento</button>
     </div>
     <div class="cfg-body" id="cfg-body"></div>
     <div class="modal-actions">
       <button type="button" class="btn-outline" id="btn-cfg-cancel">Cancelar</button>
       <button type="button" class="btn-primary" id="btn-cfg-save">Salvar Configurações</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Base de Preços (Referência Rápida Interna) -->
+<div class="modal-backdrop" id="modal-tabela-precos">
+  <div class="modal-box modal-xl">
+    <div class="modal-head-row">
+      <div>
+        <div class="hero-eyebrow" style="margin-bottom:2px;">USO INTERNO • REFERÊNCIA RÁPIDA</div>
+        <div class="modal-title">Base de Preços</div>
+      </div>
+      <button type="button" class="btn-outline btn-sm" id="btn-tp-close-x">Fechar</button>
+    </div>
+
+    <div id="tp-context-bar" class="tp-context-bar" style="display:none;"></div>
+
+    <div class="tp-toolbar">
+      <div class="search-wrap" style="flex:1 1 230px;min-width:0;">
+        <svg class="lucide lucide-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="tp-search" placeholder="Buscar por nome, medida (ex.: 50x210, 1,10) ou observação...">
+      </div>
+      <div class="tp-cat-pills" id="tp-cat-pills"></div>
+      <button type="button" class="btn-primary btn-sm" id="tp-btn-novo">+ Novo item</button>
+    </div>
+
+    <div id="tp-form-box" class="tp-form-box" style="display:none;">
+      <div class="doc-card-head" style="margin-bottom:4px;">
+        <span id="tp-form-title">Novo item de referência</span>
+      </div>
+      <div class="doc-grid-3">
+        <label class="fld">
+          <span>Categoria</span>
+          <select id="tp-f-cat">
+            <option value="vidro">Vidro / Espelho</option>
+            <option value="metalon">Metalon</option>
+            <option value="extra">Extras / Serviços</option>
+          </select>
+        </label>
+        <label class="fld" style="grid-column: span 2;">
+          <span>Nome / Descrição</span>
+          <input type="text" id="tp-f-nome" placeholder="Ex.: Porta de vidro perfil alumínio, Estrutura metalon...">
+        </label>
+      </div>
+      <div class="doc-grid-3">
+        <label class="fld">
+          <span>Medida de referência</span>
+          <input type="text" id="tp-f-medida" placeholder="Ex.: 0,50 × 2,10 m ou 1,10 × 0,20 × 0,35 m">
+        </label>
+        <label class="fld">
+          <span>Valor (R$)</span>
+          <input type="number" step="0.01" min="0" id="tp-f-valor" placeholder="0,00">
+        </label>
+        <label class="fld">
+          <span>Tipo do valor</span>
+          <select id="tp-f-tipo">
+            <option value="liquido">Líquido (aplica ×2 / ×1 no vidro)</option>
+            <option value="final">Final direto</option>
+          </select>
+        </label>
+      </div>
+      <label class="fld">
+        <span>Observação / Fornecedor (opcional)</span>
+        <input type="text" id="tp-f-obs" placeholder="Ex.: Vidraçaria X, pintura eletrostática preta...">
+      </label>
+      <div class="modal-actions" style="margin-top:4px;">
+        <button type="button" class="btn-outline btn-sm" id="tp-f-cancel">Cancelar</button>
+        <button type="button" class="btn-primary btn-sm" id="tp-f-save">Salvar na Base</button>
+      </div>
+    </div>
+
+    <div class="cfg-body" id="tp-list"></div>
+
+    <div class="modal-actions" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <span style="font-size:11.5px;color:var(--text-muted);">Salvo em config.json para todos os clientes. Nunca aparece no PDF, Excel ou Contrato.</span>
+      <button type="button" class="btn-outline" id="btn-tp-close">Fechar</button>
     </div>
   </div>
 </div>
@@ -405,6 +566,8 @@
 <input type="file" id="file-bg" accept="image/png,image/jpeg,image/webp" style="display:none">
 <input type="file" id="file-overlay" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
 <input type="file" id="file-logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none">
+<input type="file" id="file-ap-imgs" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
+<input type="file" id="file-ap-swap" accept="image/png,image/jpeg,image/webp" style="display:none">
 
 <script type="module" src="/static/js/app.js"></script>
 </body>

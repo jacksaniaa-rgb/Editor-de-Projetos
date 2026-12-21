@@ -15,6 +15,8 @@ import mimetypes
 import os
 import re
 import socket
+import subprocess
+import sys
 import threading
 import urllib.parse
 import uuid
@@ -27,11 +29,14 @@ import pymupdf
 from PIL import Image
 
 import documentos_export as docexp
+import apresentacao_export as apexp
+import orcamento_ia as orcia
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = (APP_DIR / "static").resolve()
 HTML_PATH = APP_DIR / "editor_detalhamento.html"
 LAST_PROJECT_FILE = APP_DIR / "ultimo_projeto.txt"
+RECENT_PROJECTS_FILE = APP_DIR / "projetos_recentes.json"
 
 PDF_JOBS_LOCK = threading.Lock()
 PDF_JOBS: dict[str, dict] = {}
@@ -98,6 +103,180 @@ class EditorState:
 
 
 STATE = EditorState()
+
+
+def _ler_resumo_projeto_arquivo(proj_path: Path, projeto_cache: dict | None = None) -> dict:
+    info = {
+        "path": str(proj_path),
+        "pastaProjeto": str(proj_path.parent),
+        "cliente": proj_path.parent.name,
+        "existe": proj_path.exists() and proj_path.is_file(),
+        "slidesCount": 0,
+        "orcamentoCount": 0,
+        "pranchasCount": 0,
+        "atualizadoEm": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    data = projeto_cache
+    if data is None and info["existe"]:
+        try:
+            data = json.loads(proj_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+    if isinstance(data, dict):
+        orc = data.get("orcamento") or {}
+        con = data.get("contrato") or {}
+        ap = data.get("apresentacao") or {}
+        cli = str(orc.get("cliente") or data.get("cliente") or con.get("nome") or "").strip()
+        if cli:
+            info["cliente"] = cli
+        if data.get("pastaProjeto"):
+            info["pastaProjeto"] = str(data.get("pastaProjeto"))
+        info["slidesCount"] = len(ap.get("paginas") or [])
+        info["orcamentoCount"] = len(orc.get("itens") or [])
+        info["pranchasCount"] = len(data.get("pranchas") or [])
+    if info["existe"]:
+        try:
+            mt = datetime.datetime.fromtimestamp(proj_path.stat().st_mtime)
+            info["atualizadoEm"] = mt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            pass
+    return info
+
+
+def carregar_projetos_recentes() -> list[dict]:
+    itens: list[dict] = []
+    if RECENT_PROJECTS_FILE.exists():
+        try:
+            raw = json.loads(RECENT_PROJECTS_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                itens = [x for x in raw if isinstance(x, dict) and x.get("path")]
+        except Exception:
+            itens = []
+
+    # Semeadura inicial transparente a partir de ultimo_projeto.txt / STATE
+    if not itens:
+        seeds: list[Path] = []
+        if STATE.project_path and STATE.project_path.exists():
+            seeds.append(STATE.project_path.resolve())
+        if LAST_PROJECT_FILE.exists():
+            try:
+                cand = Path(LAST_PROJECT_FILE.read_text(encoding="utf-8").strip())
+                if cand.exists():
+                    seeds.append(cand.resolve())
+            except Exception:
+                pass
+        vistos = set()
+        for sp in seeds:
+            k = str(sp).lower()
+            if k in vistos:
+                continue
+            vistos.add(k)
+            itens.append(_ler_resumo_projeto_arquivo(sp))
+        if itens:
+            try:
+                RECENT_PROJECTS_FILE.write_text(json.dumps(itens, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+    enriquecidos = []
+    vistos = set()
+    for it in itens:
+        p = Path(it["path"])
+        try:
+            p_res = p.resolve()
+        except Exception:
+            p_res = p
+        key = str(p_res).lower()
+        if key in vistos:
+            continue
+        vistos.add(key)
+        resumo = _ler_resumo_projeto_arquivo(p_res)
+        if not resumo["existe"] and it.get("cliente"):
+            resumo["cliente"] = it.get("cliente")
+        enriquecidos.append(resumo)
+    return enriquecidos
+
+
+def registrar_projeto_recente(proj_path: Path, projeto: dict | None = None):
+    try:
+        p_res = proj_path.resolve()
+    except Exception:
+        p_res = proj_path
+    atual = carregar_projetos_recentes()
+    novo = _ler_resumo_projeto_arquivo(p_res, projeto)
+    key_novo = str(p_res).lower()
+    filtrado = [it for it in atual if str(it.get("path", "")).lower() != key_novo]
+    lista = [novo] + filtrado
+    lista = lista[:30]
+    try:
+        RECENT_PROJECTS_FILE.write_text(json.dumps(lista, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def remover_projeto_recente(path_str: str):
+    atual = carregar_projetos_recentes()
+    alvo = os.path.normcase(os.path.abspath(path_str)) if path_str else ""
+    nova = [it for it in atual if os.path.normcase(os.path.abspath(it.get("path", ""))) != alvo]
+    RECENT_PROJECTS_FILE.write_text(json.dumps(nova, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def resolve_request_project_dir(qs: dict, body: dict | None = None) -> Path | None:
+    cands: list[str] = []
+    if qs:
+        for k in ("projectDir", "pastaProjeto"):
+            v = (qs.get(k) or [""])[0].strip()
+            if v:
+                cands.append(v)
+        v_p = (qs.get("projeto") or [""])[0].strip()
+        if v_p:
+            cands.append(str(Path(v_p).parent if v_p.lower().endswith(".json") else Path(v_p)))
+    if body:
+        for k in ("projectDir", "pastaProjeto"):
+            v = str(body.get(k) or "").strip()
+            if v:
+                cands.append(v)
+        v_pp = str(body.get("projectPath") or "").strip()
+        if v_pp:
+            cands.append(str(Path(v_pp).parent))
+        proj = body.get("projeto")
+        if isinstance(proj, dict) and proj.get("pastaProjeto"):
+            cands.append(str(proj.get("pastaProjeto")).strip())
+    for c in cands:
+        try:
+            p = Path(c).resolve()
+            if p.exists() and p.is_dir():
+                return p
+        except Exception:
+            continue
+    with STATE.lock:
+        return STATE.project_dir
+
+
+def _escolher_dialogo_tk(kind: str, initial_dir: str = "", title: str = "", filetypes=None) -> str:
+    payload = json.dumps({
+        "kind": kind,
+        "initialdir": initial_dir if initial_dir and os.path.isdir(initial_dir) else "",
+        "title": title or ("Selecionar pasta" if kind == "dir" else "Selecionar arquivo"),
+        "filetypes": filetypes or [["Todos os arquivos", "*.*"]],
+    })
+    script = (
+        "import json, sys, tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "cfg = json.loads(sys.argv[1])\n"
+        "root = tk.Tk()\n"
+        "root.withdraw()\n"
+        "root.attributes('-topmost', True)\n"
+        "if cfg['kind'] == 'dir':\n"
+        "    res = filedialog.askdirectory(title=cfg['title'], initialdir=cfg['initialdir'] or None)\n"
+        "else:\n"
+        "    ft = [tuple(x) for x in cfg['filetypes']]\n"
+        "    res = filedialog.askopenfilename(title=cfg['title'], initialdir=cfg['initialdir'] or None, filetypes=ft)\n"
+        "root.destroy()\n"
+        "print(res or '')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script, payload], capture_output=True, text=True, timeout=120)
+    return (proc.stdout or "").strip()
 
 
 def mm(val: float) -> float:
@@ -573,6 +752,13 @@ class EditorHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed.path == "/api/projetos-recentes":
+            try:
+                self._send_json({"ok": True, "projetos": carregar_projetos_recentes()})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
         if parsed.path == "/api/projeto":
             req_p = qs.get("path", [None])[0]
             with STATE.lock:
@@ -580,11 +766,13 @@ class EditorHandler(BaseHTTPRequestHandler):
                 if not target or not target.exists():
                     self._send_json({"ok": False, "error": "Nenhum projeto ativo encontrado."}, 404)
                     return
-                STATE.project_path = target.resolve()
-                STATE.project_dir = STATE.project_path.parent
-                LAST_PROJECT_FILE.write_text(str(STATE.project_path), encoding="utf-8")
-                proj = json.loads(STATE.project_path.read_text(encoding="utf-8"))
-            self._send_json({"ok": True, "projeto": proj, "path": str(STATE.project_path)})
+                target = target.resolve()
+                STATE.project_path = target
+                STATE.project_dir = target.parent
+                LAST_PROJECT_FILE.write_text(str(target), encoding="utf-8")
+                proj = json.loads(target.read_text(encoding="utf-8"))
+            registrar_projeto_recente(target, proj)
+            self._send_json({"ok": True, "projeto": proj, "path": str(target)})
             return
 
         if parsed.path.startswith("/static/"):
@@ -635,7 +823,12 @@ class EditorHandler(BaseHTTPRequestHandler):
                 target = Path(req_p).resolve()
                 cfg = docexp.carregar_config(str(APP_DIR))
                 drive_base = (cfg.get("drive", {}) or {}).get("pastaBase", "").strip()
-                allowed_roots = [r.resolve() for r in [STATE.project_dir, APP_DIR] if r]
+                req_dir = resolve_request_project_dir(qs)
+                allowed_roots = [r.resolve() for r in [req_dir, STATE.project_dir, APP_DIR] if r]
+                for it in carregar_projetos_recentes():
+                    p_dir = Path(it.get("pastaProjeto") or Path(it["path"]).parent)
+                    if p_dir.exists():
+                        allowed_roots.append(p_dir.resolve())
                 if drive_base and os.path.isdir(drive_base):
                     allowed_roots.append(Path(drive_base).resolve())
                 if not any(target == r or target.is_relative_to(r) for r in allowed_roots):
@@ -650,6 +843,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     ".pdf": "application/pdf",
                     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 }.get(ext, "application/octet-stream")
                 fn_ascii = target.name.encode("ascii", "ignore").decode("ascii") or f"documento{ext}"
                 fn_utf8 = urllib.parse.quote(target.name)
@@ -704,15 +898,66 @@ class EditorHandler(BaseHTTPRequestHandler):
             self.wfile.write(pdf_bytes)
             return
 
+        if parsed.path == "/api/renders-projeto":
+            proj_dir = resolve_request_project_dir(qs)
+            if not proj_dir or not proj_dir.exists():
+                self._send_json({"ok": True, "pastas": [], "arquivosPromob": []})
+                return
+            exts = {".png", ".jpg", ".jpeg", ".webp"}
+            skip_dirs = {"_editor_assets", "_cache", "__pycache__", ".git"}
+            pastas_map: dict[str, list[dict[str, str]]] = {}
+            arquivos_promob: list[dict[str, str]] = []
+
+            def nat_key(s: str):
+                return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
+
+            for root_dir, dirs, files in os.walk(proj_dir):
+                dirs[:] = sorted([d for d in dirs if d not in skip_dirs and not d.startswith(".")], key=nat_key)
+                for fn in sorted(files, key=nat_key):
+                    suf = Path(fn).suffix.lower()
+                    if suf in (".sav", ".promob"):
+                        full_p = os.path.join(root_dir, fn)
+                        arquivos_promob.append({
+                            "nome": fn,
+                            "relPath": os.path.relpath(full_p, proj_dir).replace("\\", "/"),
+                            "absPath": full_p,
+                        })
+                imgs = sorted([f for f in files if Path(f).suffix.lower() in exts], key=nat_key)
+                if not imgs:
+                    continue
+                rel_dir = os.path.relpath(root_dir, proj_dir).replace("\\", "/")
+                if rel_dir == ".":
+                    rel_dir = "Pasta raiz do projeto"
+                pastas_map[rel_dir] = [
+                    {
+                        "nome": fn,
+                        "src": os.path.relpath(os.path.join(root_dir, fn), proj_dir).replace("\\", "/"),
+                    }
+                    for fn in imgs
+                ]
+            pastas = [
+                {"nome": k, "qtd": len(v), "arquivos": v}
+                for k, v in pastas_map.items()
+            ]
+            self._send_json({"ok": True, "pastas": pastas, "arquivosPromob": arquivos_promob})
+            return
+
         if parsed.path in ("/api/imagem", "/api/thumb"):
             src = qs.get("src", [""])[0]
             mode = qs.get("mode", ["display"])[0]
-            img_path = resolve_asset_path(src, STATE.project_dir)
+            proj_dir = resolve_request_project_dir(qs)
+            img_path = resolve_asset_path(src, proj_dir)
             if not img_path:
                 self.send_error(HTTPStatus.NOT_FOUND, "Imagem nao encontrada")
                 return
             if parsed.path == "/api/thumb":
                 data, mime = get_cached_image_bytes(img_path, 340, "thumb")
+            elif mode == "logo_clean":
+                data = apexp.preparar_logo_transparente_png(img_path.read_bytes(), emblema_only=False) or img_path.read_bytes()
+                mime = "image/png"
+            elif mode == "logo_emblema":
+                data = apexp.preparar_logo_transparente_png(img_path.read_bytes(), emblema_only=True) or img_path.read_bytes()
+                mime = "image/png"
             elif mode == "orig":
                 data = img_path.read_bytes()
                 mime, _ = mimetypes.guess_type(str(img_path))
@@ -736,14 +981,19 @@ class EditorHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 projeto = body.get("projeto", body)
+                req_proj_path = str(body.get("projectPath") or "").strip()
                 with STATE.lock:
-                    target = STATE.project_path
-                    if not target and projeto.get("pastaProjeto"):
+                    if req_proj_path:
+                        target = Path(req_proj_path)
+                    elif isinstance(projeto, dict) and projeto.get("pastaProjeto"):
                         target = Path(projeto["pastaProjeto"]) / "projeto.json"
+                    else:
+                        target = STATE.project_path
                     if not target:
                         self._send_json({"ok": False, "error": "Caminho de destino não definido."}, 400)
                         return
                     target = target.resolve()
+                    target.parent.mkdir(parents=True, exist_ok=True)
                     if target.exists():
                         bak = target.with_suffix(".json.bak")
                         bak.write_bytes(target.read_bytes())
@@ -751,9 +1001,183 @@ class EditorHandler(BaseHTTPRequestHandler):
                     STATE.project_path = target
                     STATE.project_dir = target.parent
                     LAST_PROJECT_FILE.write_text(str(target), encoding="utf-8")
+                registrar_projeto_recente(target, projeto)
                 self._send_json({"ok": True, "path": str(target)})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/novo-projeto":
+            try:
+                body = self._read_json_body()
+                cliente = str(body.get("cliente") or "").strip()
+                pasta_str = str(body.get("pastaProjeto") or "").strip()
+                if not cliente:
+                    self._send_json({"ok": False, "error": "Informe o nome do cliente."}, 400)
+                    return
+                if not pasta_str:
+                    self._send_json({"ok": False, "error": "Informe a pasta do cliente."}, 400)
+                    return
+                pasta_dir = Path(pasta_str).expanduser().resolve()
+                pasta_dir.mkdir(parents=True, exist_ok=True)
+                target = pasta_dir / "projeto.json"
+                if target.exists():
+                    proj = json.loads(target.read_text(encoding="utf-8"))
+                    if not proj.get("pastaProjeto"):
+                        proj["pastaProjeto"] = str(pasta_dir)
+                    registrar_projeto_recente(target, proj)
+                    self._send_json({"ok": True, "jaExiste": True, "path": str(target), "projeto": proj})
+                    return
+
+                cfg = docexp.carregar_config(str(APP_DIR))
+                hoje = datetime.date.today().strftime("%d/%m/%Y")
+                orc_pad = cfg.get("orcamentoPadrao") or {}
+                con_pad = cfg.get("contratoPadrao") or {}
+                emp = cfg.get("empresa") or {}
+                logo_src = str(emp.get("logoPadrao") or "logo_empresa.png")
+                proj = {
+                    "schemaVersion": "1.0",
+                    "app": "Editor de Detalhamento",
+                    "pastaProjeto": str(pasta_dir),
+                    "cliente": cliente,
+                    "logo": {"src": logo_src, "bgColor": "#545454"},
+                    "pranchas": [],
+                    "orcamento": {
+                        "cliente": cliente,
+                        "data": hoje,
+                        "validadeDias": int(orc_pad.get("validadeDias") or 7),
+                        "itens": [],
+                        "obsItens": list(orc_pad.get("obsItens") or []),
+                    },
+                    "contrato": {
+                        "pedidoNumero": "",
+                        "dataFechamento": hoje,
+                        "dataAssinatura": hoje,
+                        "localAssinatura": str(con_pad.get("localAssinatura") or ""),
+                        "nome": cliente,
+                        "cpf": "",
+                        "rg": "",
+                        "endereco": "",
+                        "cidade": "",
+                        "uf": "",
+                        "cep": "",
+                        "nascimento": "",
+                        "celular": "",
+                        "email": "",
+                        "vendedor": "",
+                        "observacoesExtras": "",
+                        "valorFinalComDesconto": "",
+                        "descontoReais": "",
+                        "descontoPercent": "",
+                        "prazoEntrega": "",
+                        "condicoesGerais": str(con_pad.get("condicoesGerais") or ""),
+                        "pagamentos": [],
+                    },
+                }
+                target.write_text(json.dumps(proj, ensure_ascii=False, indent=2), encoding="utf-8")
+                with STATE.lock:
+                    STATE.project_path = target
+                    STATE.project_dir = pasta_dir
+                    LAST_PROJECT_FILE.write_text(str(target), encoding="utf-8")
+                registrar_projeto_recente(target, proj)
+                self._send_json({"ok": True, "jaExiste": False, "path": str(target), "projeto": proj})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/remover-recente":
+            try:
+                body = self._read_json_body()
+                remover_projeto_recente(str(body.get("path") or ""))
+                self._send_json({"ok": True, "projetos": carregar_projetos_recentes()})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/escolher-pasta":
+            try:
+                body = self._read_json_body() if int(self.headers.get("Content-Length", 0)) > 0 else {}
+                sel = _escolher_dialogo_tk("dir", str(body.get("initialDir") or ""), str(body.get("title") or "Selecionar pasta"))
+                self._send_json({"ok": True, "path": sel, "cancelled": not bool(sel)})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/escolher-arquivo":
+            try:
+                body = self._read_json_body() if int(self.headers.get("Content-Length", 0)) > 0 else {}
+                ft = body.get("filetypes") or [["Arquivos Promob", "*.sav *.promob"], ["Todos os arquivos", "*.*"]]
+                sel = _escolher_dialogo_tk("file", str(body.get("initialDir") or ""), str(body.get("title") or "Selecionar arquivo"), ft)
+                self._send_json({"ok": True, "path": sel, "cancelled": not bool(sel)})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/importar-promob":
+            try:
+                body = self._read_json_body()
+                import gerar_projeto as gp
+
+                proj_atual = body.get("projetoAtual") or {}
+                pasta_str = str(body.get("pastaProjeto") or proj_atual.get("pastaProjeto") or "").strip()
+                req_proj_path = str(body.get("projectPath") or "").strip()
+                if not pasta_str and req_proj_path:
+                    pasta_str = str(Path(req_proj_path).parent)
+                if not pasta_str:
+                    self._send_json({"ok": False, "error": "Pasta do cliente não informada."}, 400)
+                    return
+
+                pasta_cliente = Path(pasta_str).resolve()
+                target_json = Path(req_proj_path).resolve() if req_proj_path else (pasta_cliente / "projeto.json")
+                if not proj_atual and target_json.exists():
+                    proj_atual = json.loads(target_json.read_text(encoding="utf-8"))
+
+                sav_path = str(body.get("savPath") or "").strip() or None
+                prints_dir = str(body.get("printsDir") or "").strip() or None
+                usar_obs_orc = body.get("usarObsOrcamento", True) is not False
+
+                orc = proj_atual.get("orcamento") or {}
+                orc_itens = list(orc.get("itens") or []) if usar_obs_orc else None
+                cliente_nome = str(orc.get("cliente") or proj_atual.get("cliente") or "").strip() or None
+
+                novo_det, resumo = gp.gerar_projeto(
+                    pasta_cliente,
+                    sav_arg=sav_path,
+                    prints_arg=prints_dir,
+                    orcamento_itens=orc_itens,
+                    cliente_override=cliente_nome,
+                    salvar_em_disco=False,
+                    retornar_projeto=True,
+                )
+
+                # Mescla APENAS detalhamento (pranchas e fontes), preservando Apresentação, Orçamento e Contrato
+                merged = dict(proj_atual) if isinstance(proj_atual, dict) else {}
+                merged.setdefault("schemaVersion", "1.0")
+                merged.setdefault("app", "Editor de Detalhamento")
+                merged["pastaProjeto"] = str(pasta_cliente)
+                if cliente_nome:
+                    merged["cliente"] = cliente_nome
+                elif novo_det.get("cliente"):
+                    merged["cliente"] = novo_det["cliente"]
+                if not (merged.get("logo") or {}).get("src") and (novo_det.get("logo") or {}).get("src"):
+                    merged["logo"] = novo_det["logo"]
+                elif "logo" not in merged:
+                    merged["logo"] = novo_det.get("logo", {"src": "logo_empresa.png", "bgColor": "#545454"})
+                merged["fontes"] = novo_det.get("fontes", {})
+                merged["pranchas"] = novo_det.get("pranchas", [])
+
+                target_json.parent.mkdir(parents=True, exist_ok=True)
+                if target_json.exists():
+                    target_json.with_suffix(".json.bak").write_bytes(target_json.read_bytes())
+                target_json.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+                with STATE.lock:
+                    STATE.project_path = target_json
+                    STATE.project_dir = pasta_cliente
+                    LAST_PROJECT_FILE.write_text(str(target_json), encoding="utf-8")
+                registrar_projeto_recente(target_json, merged)
+                self._send_json({"ok": True, "path": str(target_json), "projeto": merged, "resumo": resumo})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
             return
 
         if parsed.path == "/api/upload-asset":
@@ -769,8 +1193,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 with Image.open(io.BytesIO(raw)) as im:
                     w, h = im.size
 
-                with STATE.lock:
-                    base_dir = STATE.project_dir or APP_DIR
+                base_dir = resolve_request_project_dir({}, body) or APP_DIR
                 assets_dir = base_dir / "_editor_assets"
                 assets_dir.mkdir(exist_ok=True)
                 stem = re.sub(r"[^A-Za-z0-9_\-]+", "_", Path(filename).stem).strip("_") or "asset"
@@ -893,6 +1316,68 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, 500)
             return
 
+        if parsed.path == "/api/gerar-apresentacao":
+            try:
+                body = self._read_json_body()
+                projeto = body.get("projeto") or {}
+                formato = (body.get("formato") or "pdf").lower()
+                cfg = docexp.carregar_config(str(APP_DIR))
+                with STATE.lock:
+                    proj_dir = Path(projeto.get("pastaProjeto", "")) if projeto.get("pastaProjeto") else STATE.project_dir
+                if not proj_dir:
+                    proj_dir = APP_DIR
+
+                orc = projeto.get("orcamento") or {}
+                cliente = (orc.get("cliente") or projeto.get("cliente") or "Cliente").strip()
+                resultados = []
+
+                if formato in ("pdf", "ambos"):
+                    pdf_b = apexp.gerar_apresentacao_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Apresentação", ".pdf", None, str(proj_dir), cfg)
+                    res["formato"] = "pdf"
+                    resultados.append(res)
+
+                if formato in ("pptx", "ambos"):
+                    pptx_b = apexp.gerar_apresentacao_pptx(projeto, cfg, str(proj_dir), str(APP_DIR))
+                    res = docexp.salvar_local_e_drive(pptx_b, cliente, "Apresentação", ".pptx", None, str(proj_dir), cfg)
+                    res["formato"] = "pptx"
+                    resultados.append(res)
+
+                self._send_json({"ok": True, "arquivos": resultados, "primary": resultados[0] if resultados else None})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/orcamento-ia":
+            try:
+                body = self._read_json_body()
+                projeto = body.get("projeto") or {}
+                cfg = docexp.carregar_config(str(APP_DIR))
+                proj_dir = resolve_request_project_dir({}, body) or APP_DIR
+                res = orcia.gerar_orcamento_ia(projeto, cfg, str(proj_dir), str(APP_DIR))
+                self._send_json(res)
+            except ValueError as exc:
+                msg = str(exc)
+                code = "NO_API_KEY" if msg == "NO_API_KEY" else "ORCAMENTO_IA_ERR"
+                human_msg = (
+                    "Configure sua chave da API Gemini em Configurações → Modelos & IA Orçamento."
+                    if msg == "NO_API_KEY"
+                    else msg
+                )
+                self._send_json({"ok": False, "code": code, "error": human_msg}, 400)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/testar-ia":
+            try:
+                body = self._read_json_body()
+                res = orcia.testar_chave_gemini(str(body.get("apiKey") or ""), str(body.get("modelo") or "gemini-2.5-flash"))
+                self._send_json(res, 200 if res.get("ok") else 400)
+            except Exception as exc:
+                self._send_json({"ok": False, "msg": str(exc)}, 500)
+            return
+
         if parsed.path == "/api/exportar-pdf-job":
             try:
                 body = self._read_json_body()
@@ -980,11 +1465,17 @@ class EditorHandler(BaseHTTPRequestHandler):
                 req_path = body.get("path", "")
                 cfg = docexp.carregar_config(str(APP_DIR))
                 drive_base = (cfg.get("drive", {}) or {}).get("pastaBase", "").strip()
+                req_dir = resolve_request_project_dir({}, body)
                 with STATE.lock:
                     proj_dir = STATE.project_dir
                 allowed_roots = []
-                if proj_dir and proj_dir.exists():
-                    allowed_roots.append(proj_dir.resolve())
+                for cand in (req_dir, proj_dir):
+                    if cand and cand.exists():
+                        allowed_roots.append(cand.resolve())
+                for it in carregar_projetos_recentes():
+                    p_dir = Path(it.get("pastaProjeto") or Path(it["path"]).parent)
+                    if p_dir.exists():
+                        allowed_roots.append(p_dir.resolve())
                 if drive_base and os.path.isdir(drive_base):
                     allowed_roots.append(Path(drive_base).resolve())
                 if not allowed_roots:

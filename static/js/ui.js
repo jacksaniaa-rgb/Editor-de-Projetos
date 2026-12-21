@@ -1,6 +1,6 @@
 /* Interface: ícones Lucide, tema Claro/Escuro, acordeão, inspetor, toasts, modais e barra de status */
 
-import { state, emit, getActivePrancha, getMarkedIndices, pushUndo, setDirty, savePref } from "./estado.js";
+import { DEFAULT_NAV_ORDER, state, emit, getActivePrancha, getMarkedIndices, pushUndo, setDirty, savePref } from "./estado.js";
 import { FONT_CHOICES, MM_TO_PT, PT_TO_MM, escapeHtml, iconSvg, round2 } from "./utils.js";
 import { abrirPastaProjeto, abrirCaminhoNoSistema } from "./api.js";
 
@@ -22,9 +22,12 @@ export function injectStaticIcons() {
     ["nav-ic-det", "layers", null],
     ["nav-ic-orc", "fileText", null],
     ["nav-ic-con", "fileCheck", null],
+    ["nav-ic-ap", "presentation", null],
+    ["nav-ic-clientes", "users", null],
     ["nav-ic-abrir", "folderOpen", null],
     ["nav-ic-salvar", "save", null],
     ["nav-ic-config", "settings", null],
+    ["btn-importar-promob", "upload", "Importar do Promob"],
     ["btn-toggle-nav", "panelLeft", null],
     ["btn-close-nav-mobile", "x", null],
     ["btn-hero-new-sheet", "plus", "Nova prancha"],
@@ -88,6 +91,99 @@ export function initNavShell() {
   document.querySelectorAll(".app-nav .nav-item").forEach(btn => {
     btn.addEventListener("click", () => {
       if (window.innerWidth <= 960) closeMobileNav();
+    });
+  });
+
+  initNavTabReorder();
+}
+
+function initNavTabReorder() {
+  const list = document.getElementById("nav-tabs-list");
+  if (!list) return;
+
+  list.querySelectorAll(".nav-drag-handle").forEach(slot => {
+    slot.innerHTML = iconSvg("gripVertical");
+  });
+
+  // Aplica ordem salva em localStorage (preservando os event listeners de cada botão)
+  const byTab = new Map();
+  list.querySelectorAll(".nav-item[data-tab]").forEach(btn => {
+    byTab.set(btn.dataset.tab, btn);
+  });
+  const saved = Array.isArray(state.navTabOrder) ? state.navTabOrder : DEFAULT_NAV_ORDER;
+  const finalOrder = [];
+  for (const key of saved) {
+    if (byTab.has(key) && !finalOrder.includes(key)) finalOrder.push(key);
+  }
+  for (const key of DEFAULT_NAV_ORDER) {
+    if (byTab.has(key) && !finalOrder.includes(key)) finalOrder.push(key);
+  }
+  for (const key of byTab.keys()) {
+    if (!finalOrder.includes(key)) finalOrder.push(key);
+  }
+  finalOrder.forEach(key => {
+    const el = byTab.get(key);
+    if (el) list.appendChild(el);
+  });
+
+  let draggedKey = null;
+  const clearIndicators = () => {
+    list.querySelectorAll(".nav-item[data-tab]").forEach(el => {
+      el.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+    });
+  };
+
+  list.querySelectorAll(".nav-item[data-tab]").forEach(btn => {
+    btn.addEventListener("dragstart", (e) => {
+      if (window.innerWidth <= 960) {
+        e.preventDefault();
+        return;
+      }
+      draggedKey = btn.dataset.tab;
+      btn.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", draggedKey);
+      }
+    });
+
+    btn.addEventListener("dragover", (e) => {
+      if (!draggedKey || btn.dataset.tab === draggedKey) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const rect = btn.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      list.querySelectorAll(".nav-item[data-tab]").forEach(el => {
+        if (el !== btn) el.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      btn.classList.toggle("drag-over-top", before);
+      btn.classList.toggle("drag-over-bottom", !before);
+    });
+
+    btn.addEventListener("dragleave", () => {
+      btn.classList.remove("drag-over-top", "drag-over-bottom");
+    });
+
+    btn.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const srcKey = draggedKey || e.dataTransfer?.getData("text/plain");
+      const srcBtn = srcKey ? list.querySelector(`.nav-item[data-tab="${srcKey}"]`) : null;
+      if (srcBtn && srcBtn !== btn) {
+        const rect = btn.getBoundingClientRect();
+        const before = e.clientY < rect.top + rect.height / 2;
+        list.insertBefore(srcBtn, before ? btn : btn.nextSibling);
+        const novaOrdem = Array.from(list.querySelectorAll(".nav-item[data-tab]")).map(el => el.dataset.tab);
+        state.navTabOrder = novaOrdem;
+        savePref("navTabOrder", novaOrdem);
+        emit("toast", { msg: "Ordem das abas atualizada.", type: "ok" });
+      }
+      draggedKey = null;
+      clearIndicators();
+    });
+
+    btn.addEventListener("dragend", () => {
+      draggedKey = null;
+      clearIndicators();
     });
   });
 }
@@ -235,14 +331,19 @@ export function updateHeaderAndStatusBar() {
   // Badge do cliente no header
   const badge = document.getElementById("project-badge");
   if (badge) {
-    badge.textContent = state.projeto.cliente || "Projeto sem título";
+    badge.textContent = state.hasProject
+      ? (state.projeto.orcamento?.cliente || state.projeto.cliente || "Projeto sem título")
+      : "Nenhum cliente aberto";
   }
 
   // Status de salvamento
   const pill = document.getElementById("status-pill");
   if (pill) {
     const prefix = state.serverMode ? "Local" : "Offline";
-    if (state.saving) {
+    if (!state.hasProject && state.serverMode) {
+      pill.innerHTML = `${iconSvg("users")} Início`;
+      pill.className = "status-pill saved";
+    } else if (state.saving) {
       pill.innerHTML = `${iconSvg("save")} Salvando…`;
       pill.className = "status-pill saving";
     } else if (state.dirty) {
