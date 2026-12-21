@@ -33,9 +33,9 @@ function nomeDisplayCliente(proj) {
 export function atualizarTituloPagina() {
   if (state.hasProject) {
     const cli = nomeDisplayCliente(state.projeto);
-    document.title = `${cli} — Editor de Detalhamento`;
+    document.title = `${cli} — StudioPlano`;
   } else {
-    document.title = "Meus Clientes — Editor de Detalhamento";
+    document.title = "Meus Clientes — StudioPlano";
   }
 }
 
@@ -97,7 +97,7 @@ export function fecharProjetoParaHome() {
     state.cloudProjectId = "";
     state.projeto = {
       schemaVersion: "1.0",
-      app: "Editor de Detalhamento",
+      app: "StudioPlano",
       pastaProjeto: "",
       cliente: "",
       logo: { src: "", bgColor: "#545454" },

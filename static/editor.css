@@ -176,6 +176,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   justify-content: center;
   flex-shrink: 0;
 }
+.brand-svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
 .nav-brand-text { min-width: 0; }
 .nav-brand-title {
   font-size: 13.5px;

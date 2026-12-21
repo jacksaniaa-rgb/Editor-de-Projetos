@@ -428,7 +428,7 @@ async function init() {
     if (authScreen) authScreen.style.display = "flex";
     if (formWrap) formWrap.style.display = "block";
     if (pendingWrap) pendingWrap.style.display = "none";
-    document.title = "Entrar — Editor de Detalhamento";
+    document.title = "Entrar — StudioPlano";
     return;
   }
   if (loadRes === "cloud-pending") {
@@ -437,7 +437,7 @@ async function init() {
     if (pendingWrap) pendingWrap.style.display = "flex";
     const pe = document.getElementById("auth-pending-email");
     if (pe) pe.textContent = state.cloudUser?.email || "";
-    document.title = "Aguardando liberação — Editor de Detalhamento";
+    document.title = "Aguardando liberação — StudioPlano";
     return;
   }
   if (authScreen) authScreen.style.display = "none";

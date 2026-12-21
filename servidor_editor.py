@@ -747,7 +747,7 @@ class EditorHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "mode": "local",
-                "app": "Editor de Detalhamento",
+                "app": "StudioPlano",
                 "projetoAtual": str(STATE.project_path) if STATE.project_path else "",
                 "pastaProjeto": str(STATE.project_dir) if STATE.project_dir else "",
             })
@@ -1038,7 +1038,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 logo_src = str(emp.get("logoPadrao") or "logo_empresa.png")
                 proj = {
                     "schemaVersion": "1.0",
-                    "app": "Editor de Detalhamento",
+                    "app": "StudioPlano",
                     "pastaProjeto": str(pasta_dir),
                     "cliente": cliente,
                     "logo": {"src": logo_src, "bgColor": "#545454"},

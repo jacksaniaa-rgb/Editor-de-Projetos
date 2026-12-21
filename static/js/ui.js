@@ -18,7 +18,7 @@ export function applyTheme(theme) {
 
 export function injectStaticIcons() {
   const mapBtn = [
-    ["brand-logo-icon", "layers", null],
+    ["brand-logo-icon", "logo", null],
     ["nav-ic-det", "layers", null],
     ["nav-ic-orc", "fileText", null],
     ["nav-ic-con", "fileCheck", null],

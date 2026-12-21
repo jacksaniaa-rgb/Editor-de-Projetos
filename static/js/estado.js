@@ -33,7 +33,7 @@ export const state = {
   projectPath: "",
   projeto: {
     schemaVersion: "1.0",
-    app: "Editor de Detalhamento",
+    app: "StudioPlano",
     pastaProjeto: "",
     cliente: "",
     logo: { src: "", bgColor: "#545454" },

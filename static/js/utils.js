@@ -100,7 +100,7 @@ export function computeFitRectJS(ow, oh) {
 }
 
 export const ICONS = {
-  logo: '<svg class="lucide lucide-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18"/><path d="M9 15v6"/></svg>',
+  logo: '<svg class="brand-svg" viewBox="0 0 32 32" fill="none" aria-hidden="true"><polygon points="14.8,5.2 23,9.9 14.8,14.6 6.6,9.9" fill="#F5F4F0" fill-opacity="0.2"/><polygon points="14.8,5.2 23,9.9 23,19.3 14.8,24 6.6,19.3 6.6,9.9" stroke="#F5F4F0" stroke-width="2" stroke-linejoin="round"/><path d="M6.6 9.9L14.8 14.6L23 9.9M14.8 14.6V24" stroke="#F5F4F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16.3 26.6L24.5 21.9M15.5 25.1L17.1 28.1M23.7 20.4L25.3 23.4" stroke="#E53935" stroke-width="2.1" stroke-linecap="round"/></svg>',
   sun: '<svg class="lucide" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
   moon: '<svg class="lucide" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
   folderOpen: '<svg class="lucide" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',

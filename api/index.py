@@ -106,13 +106,23 @@ class handler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "mode": "cloud",
-                "app": "Editor de Detalhamento",
+                "app": "StudioPlano",
                 "supabaseUrl": sb_url,
                 "supabaseKey": sb_key,
             })
             return
 
         if path == "/favicon.ico":
+            fav = Path(APP_DIR) / "static" / "favicon.svg"
+            if fav.is_file():
+                raw = fav.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             self.send_response(204)
             self.end_headers()
             return
@@ -139,6 +149,8 @@ class handler(BaseHTTPRequestHandler):
                     ctype = "text/css; charset=utf-8"
                 elif suffix == ".js":
                     ctype = "application/javascript; charset=utf-8"
+                elif suffix == ".svg":
+                    ctype = "image/svg+xml"
                 else:
                     ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
                 raw = fp.read_bytes()

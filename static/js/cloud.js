@@ -267,7 +267,7 @@ export async function cloudCreateProjeto(cliente, dadosIniciais = null) {
   const hojeStr = `${dd}/${mm}/${hoje.getFullYear()}`;
   const dados = dadosIniciais || {
     schemaVersion: "1.0",
-    app: "Editor de Detalhamento",
+    app: "StudioPlano",
     pastaProjeto: "",
     cliente: cli,
     logo: { src: "", bgColor: "#545454" },
