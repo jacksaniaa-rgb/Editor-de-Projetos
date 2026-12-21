@@ -90,9 +90,16 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Allow", "GET, POST, OPTIONS")
         self.end_headers()
 
-    def do_GET(self):
+    def _resolve_path(self) -> str:
         parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_path = (qs.get("__path") or [parsed.path])[0]
+        if raw_path in ("/api/index", "/api/index.py"):
+            raw_path = "/"
+        return "/" + raw_path.strip("/") if raw_path.strip("/") else "/"
+
+    def do_GET(self):
+        path = self._resolve_path()
 
         if path == "/api/status":
             sb_url, sb_key = cm.get_supabase_config()
@@ -148,8 +155,7 @@ class handler(BaseHTTPRequestHandler):
         self._send_json({"ok": False, "error": f"Rota não encontrada: {path}"}, 404)
 
     def do_POST(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
+        path = self._resolve_path()
         auth_header = self.headers.get("Authorization", "")
         ctx_tok = cm.set_request_bearer_token(auth_header)
 
