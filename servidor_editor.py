@@ -743,6 +743,50 @@ class EditorHandler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
+        if parsed.path == "/favicon.ico":
+            fav = STATIC_DIR / "favicon.svg"
+            if fav.is_file():
+                raw = fav.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if parsed.path == "/manifest.webmanifest":
+            mf = STATIC_DIR / "manifest.webmanifest"
+            if mf.is_file():
+                raw = mf.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND, "manifest.webmanifest nao encontrado")
+            return
+
+        if parsed.path == "/sw.js":
+            sw = STATIC_DIR / "sw.js"
+            if sw.is_file():
+                raw = sw.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Service-Worker-Allowed", "/")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND, "sw.js nao encontrado")
+            return
+
         if parsed.path == "/api/status":
             self._send_json({
                 "ok": True,
@@ -789,6 +833,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 ".mjs": "application/javascript; charset=utf-8",
                 ".svg": "image/svg+xml",
                 ".json": "application/json; charset=utf-8",
+                ".webmanifest": "application/manifest+json; charset=utf-8",
                 ".png": "image/png",
                 ".jpg": "image/jpeg",
             }

@@ -127,6 +127,35 @@ class handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if path == "/manifest.webmanifest":
+            mf = Path(APP_DIR) / "static" / "manifest.webmanifest"
+            if mf.is_file():
+                raw = mf.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json({"ok": False, "error": "manifest.webmanifest não encontrado"}, 404)
+            return
+
+        if path == "/sw.js":
+            sw = Path(APP_DIR) / "static" / "sw.js"
+            if sw.is_file():
+                raw = sw.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Service-Worker-Allowed", "/")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json({"ok": False, "error": "sw.js não encontrado"}, 404)
+            return
+
         if path in ("/", "/editor_detalhamento.html"):
             fp = Path(APP_DIR) / "editor_detalhamento.html"
             if fp.is_file():
@@ -151,6 +180,10 @@ class handler(BaseHTTPRequestHandler):
                     ctype = "application/javascript; charset=utf-8"
                 elif suffix == ".svg":
                     ctype = "image/svg+xml"
+                elif suffix == ".png":
+                    ctype = "image/png"
+                elif suffix == ".webmanifest":
+                    ctype = "application/manifest+json; charset=utf-8"
                 else:
                     ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
                 raw = fp.read_bytes()
