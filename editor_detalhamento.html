@@ -68,6 +68,10 @@
           <span class="nav-ic" id="nav-ic-config"></span>
           <span class="nav-lbl">Configurações</span>
         </button>
+        <button type="button" class="nav-item" id="btn-cloud-logout" style="display:none;" title="Sair da conta">
+          <span class="nav-ic"><svg class="lucide" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg></span>
+          <span class="nav-lbl" id="cloud-logout-lbl">Sair</span>
+        </button>
       </div>
     </div>
   </aside>
@@ -368,7 +372,7 @@
         <span>Nome do cliente</span>
         <input type="text" id="nc-cliente" placeholder="Ex.: Lázaro Silva">
       </label>
-      <label class="fld">
+      <label class="fld" id="nc-pasta-wrap">
         <span>Pasta do cliente no computador</span>
         <div style="display:flex;gap:6px;">
           <input type="text" id="nc-pasta" placeholder="Ex.: D:\Desktop\Arquivos trabalho\1-DF Móveis\2026\12-dezembro\Lazaro" style="flex:1;">
@@ -389,22 +393,34 @@
     <div class="modal-title">Importar Detalhamento do Promob</div>
     <div class="modal-msg" id="ip-desc">Lê o arquivo <code>.sav</code> / <code>.promob</code> e os prints técnicos para gerar as pranchas com cotas automáticas. Sua Apresentação, Orçamento e Contrato continuam intactos.</div>
     <div style="display:flex;flex-direction:column;gap:10px;">
-      <label class="fld">
-        <span>Arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
-        <select id="ip-sav-sel" style="display:none;margin-bottom:4px;"></select>
-        <div style="display:flex;gap:6px;">
-          <input type="text" id="ip-sav-path" placeholder="Deixe vazio para localizar automaticamente ou selecione o arquivo..." style="flex:1;">
-          <button type="button" class="btn-outline btn-sm" id="ip-btn-sav-browse">Procurar...</button>
-        </div>
-      </label>
-      <label class="fld">
-        <span>Pasta dos prints técnicos</span>
-        <select id="ip-prints-sel" style="display:none;margin-bottom:4px;"></select>
-        <div style="display:flex;gap:6px;">
-          <input type="text" id="ip-prints-dir" placeholder="Deixe vazio para detectar ou escolha a pasta de prints..." style="flex:1;">
-          <button type="button" class="btn-outline btn-sm" id="ip-btn-prints-browse">Procurar...</button>
-        </div>
-      </label>
+      <div id="ip-local-fields" style="display:flex;flex-direction:column;gap:10px;">
+        <label class="fld">
+          <span>Arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
+          <select id="ip-sav-sel" style="display:none;margin-bottom:4px;"></select>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="ip-sav-path" placeholder="Deixe vazio para localizar automaticamente ou selecione o arquivo..." style="flex:1;">
+            <button type="button" class="btn-outline btn-sm" id="ip-btn-sav-browse">Procurar...</button>
+          </div>
+        </label>
+        <label class="fld">
+          <span>Pasta dos prints técnicos</span>
+          <select id="ip-prints-sel" style="display:none;margin-bottom:4px;"></select>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="ip-prints-dir" placeholder="Deixe vazio para detectar ou escolha a pasta de prints..." style="flex:1;">
+            <button type="button" class="btn-outline btn-sm" id="ip-btn-prints-browse">Procurar...</button>
+          </div>
+        </label>
+      </div>
+      <div id="ip-cloud-fields" style="display:none;flex-direction:column;gap:10px;">
+        <label class="fld">
+          <span>Enviar arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
+          <input type="file" id="ip-sav-file" accept=".sav,.promob">
+        </label>
+        <label class="fld">
+          <span>Enviar prints técnicos (opcional, selecione várias imagens)</span>
+          <input type="file" id="ip-prints-files" accept="image/png,image/jpeg,image/webp" multiple>
+        </label>
+      </div>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;margin-top:2px;">
         <input type="checkbox" id="ip-usar-orc" checked>
         <span>Puxar textos de acabamento (OBS do carimbo) do Orçamento / Contrato deste cliente</span>
@@ -432,6 +448,7 @@
       <button type="button" class="cfg-tab" data-cfg-pane="drive">Google Drive e Pedido</button>
       <button type="button" class="cfg-tab" data-cfg-pane="padroes">OBS Orçamento &amp; Cláusulas Contrato</button>
       <button type="button" class="cfg-tab" data-cfg-pane="ia">Modelos &amp; IA Orçamento</button>
+      <button type="button" class="cfg-tab" id="cfg-tab-equipe" data-cfg-pane="equipe" style="display:none;">Equipe da Loja</button>
     </div>
     <div class="cfg-body" id="cfg-body"></div>
     <div class="modal-actions">
@@ -552,6 +569,50 @@
       <button id="btn-pdf-drive-folder" class="btn-outline" style="display:none;">Abrir pasta do Drive</button>
       <button id="btn-pdf-download" class="btn-outline" style="display:none;">Baixar PDF novamente</button>
       <button id="btn-pdf-close" class="btn-primary">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Tela de Login / Cadastro (Modo Nuvem Vercel + Supabase) -->
+<div class="cloud-auth-screen" id="cloud-auth-screen" style="display:none;">
+  <div class="cloud-auth-card">
+    <div class="cloud-auth-brand">
+      <div class="brand-mark"><svg class="lucide lucide-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18"/><path d="M9 15v6"/></svg></div>
+      <div>
+        <div class="cloud-auth-title">Editor de Detalhamento</div>
+        <div class="cloud-auth-sub">SISTEMA ONLINE DA LOJA</div>
+      </div>
+    </div>
+
+    <div id="cloud-auth-form-wrap">
+      <div class="cloud-auth-tabs">
+        <button type="button" class="cloud-auth-tab active" id="auth-tab-login">Entrar</button>
+        <button type="button" class="cloud-auth-tab" id="auth-tab-signup">Criar Conta</button>
+      </div>
+      <form id="cloud-auth-form" style="display:flex;flex-direction:column;gap:10px;">
+        <label class="fld" id="auth-nome-wrap" style="display:none;">
+          <span>Seu nome</span>
+          <input type="text" id="auth-nome" placeholder="Ex.: Jack Marques" autocomplete="name">
+        </label>
+        <label class="fld">
+          <span>E-mail</span>
+          <input type="email" id="auth-email" placeholder="seu@email.com" autocomplete="email" required>
+        </label>
+        <label class="fld">
+          <span>Senha</span>
+          <input type="password" id="auth-password" placeholder="••••••••" autocomplete="current-password" minlength="6" required>
+        </label>
+        <div id="auth-msg" class="doc-alert warn" style="display:none;"></div>
+        <button type="submit" class="btn-primary" id="auth-submit-btn" style="width:100%;justify-content:center;padding:10px 14px;">Entrar</button>
+      </form>
+      <p class="cloud-auth-note">O primeiro cadastro vira <b>Administrador</b> da loja. Novos membros entram após liberação em <b>Configurações → Equipe da Loja</b>.</p>
+    </div>
+
+    <div id="cloud-auth-pending-wrap" style="display:none;flex-direction:column;gap:12px;">
+      <div class="doc-alert warn">
+        Sua conta (<b id="auth-pending-email"></b>) foi criada, mas ainda aguarda liberação do Administrador da loja em <b>Configurações → Equipe da Loja</b>.
+      </div>
+      <button type="button" class="btn-outline" id="auth-pending-logout" style="width:100%;justify-content:center;">Sair e entrar com outra conta</button>
     </div>
   </div>
 </div>

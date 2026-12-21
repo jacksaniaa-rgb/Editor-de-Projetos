@@ -1,10 +1,27 @@
-/* Comunicação com servidor_editor.py e fallback offline */
+/* Comunicação com servidor_editor.py (Local), Vercel + Supabase (Nuvem) e fallback offline */
 
 import { state, emit, setDirty, setSaving } from "./estado.js";
 import { computeFitRectJS } from "./utils.js";
+import {
+  cloudInit,
+  cloudRestoreSession,
+  cloudCheckMembership,
+  cloudGetAccessToken,
+  cloudGetProjeto,
+  cloudSaveProjeto,
+  cloudGetConfig,
+  cloudSaveConfig,
+  cloudProximoPedido,
+  cloudUploadFile,
+  cloudPreloadSignedUrls,
+  cloudResolveStorageUrl,
+  triggerBlobDownload,
+  extractFilenameFromHeader
+} from "./cloud.js";
 
 export function resolveImgUrl(src, mode = "display") {
   if (!src) return "";
+  if (src.startsWith("storage://")) return cloudResolveStorageUrl(src);
   if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("http")) return src;
   if (state.serverMode) {
     const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
@@ -15,6 +32,7 @@ export function resolveImgUrl(src, mode = "display") {
 
 export function resolveThumbUrl(src) {
   if (!src) return "";
+  if (src.startsWith("storage://")) return cloudResolveStorageUrl(src);
   if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("http")) return src;
   if (state.serverMode) {
     const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
@@ -23,12 +41,61 @@ export function resolveThumbUrl(src) {
   return src;
 }
 
+function cloudAuthHeaders(extra = {}) {
+  const h = { "Content-Type": "application/json", ...extra };
+  const tok = cloudGetAccessToken();
+  if (tok) h.Authorization = `Bearer ${tok}`;
+  return h;
+}
+
 export async function checkServerAndLoad() {
   try {
     const resp = await fetch("/api/status");
     if (!resp.ok) return "offline";
     const st = await resp.json();
     if (!st.ok) return "offline";
+
+    if (st.mode === "cloud") {
+      state.cloudMode = true;
+      state.serverMode = false;
+      cloudInit(st.supabaseUrl, st.supabaseKey);
+      const sess = await cloudRestoreSession();
+      if (!sess) {
+        state.cloudUser = null;
+        state.cloudMember = null;
+        return "cloud-auth";
+      }
+      state.cloudUser = sess.user;
+      const mem = await cloudCheckMembership();
+      state.cloudMember = mem.member;
+      if (!mem.isMember) {
+        return "cloud-pending";
+      }
+      const cfgRes = await cloudGetConfig().catch(() => null);
+      if (cfgRes?.ok && cfgRes.config) {
+        state.config = cfgRes.config;
+        await cloudPreloadSignedUrls(state.config);
+      }
+      const urlProjId = new URLSearchParams(window.location.search).get("projetoId");
+      if (urlProjId) {
+        const pj = await cloudGetProjeto(urlProjId).catch(() => null);
+        if (pj?.ok && pj.projeto) {
+          await cloudPreloadSignedUrls(pj.projeto, state.config);
+          state.projeto = pj.projeto;
+          state.cloudProjectId = pj.id;
+          state.projectPath = pj.id;
+          state.hasProject = true;
+          setDirty(false);
+          return "project";
+        }
+      }
+      state.hasProject = false;
+      state.cloudProjectId = "";
+      state.projectPath = "";
+      return "home";
+    }
+
+    state.cloudMode = false;
     state.serverMode = true;
     const urlProj = new URLSearchParams(window.location.search).get("projeto");
     if (urlProj) {
@@ -50,6 +117,7 @@ export async function checkServerAndLoad() {
     return "home";
   } catch {
     state.serverMode = false;
+    state.cloudMode = false;
     return "offline";
   }
 }
@@ -72,6 +140,17 @@ export function getImageDims(dataUrl) {
 }
 
 export async function uploadOrInlineAsset(file) {
+  if (state.cloudMode) {
+    const dataUrl = await readFileAsDataUrl(file);
+    const dims = await getImageDims(dataUrl);
+    try {
+      const ref = await cloudUploadFile(state.cloudProjectId || "geral", file);
+      return { src: ref, w: dims.w, h: dims.h };
+    } catch (err) {
+      emit("toast", { msg: "Falha no upload para a nuvem: " + err.message, type: "err" });
+      return { src: dataUrl, w: dims.w, h: dims.h };
+    }
+  }
   const dataUrl = await readFileAsDataUrl(file);
   if (state.serverMode) {
     const resp = await fetch("/api/upload-asset", {
@@ -95,8 +174,21 @@ export function makeFitForAsset(asset) {
 }
 
 export async function salvarProjeto() {
-  if (!state.hasProject && state.serverMode) {
+  if (!state.hasProject && (state.serverMode || state.cloudMode)) {
     emit("toast", { msg: "Abra ou crie um cliente antes de salvar.", type: "warn" });
+    return;
+  }
+  if (state.cloudMode) {
+    setSaving(true);
+    try {
+      await cloudSaveProjeto(state.cloudProjectId, state.projeto);
+      setSaving(false);
+      setDirty(false);
+      emit("toast", { msg: "Projeto salvo na nuvem.", type: "ok" });
+    } catch (err) {
+      setSaving(false);
+      emit("toast", { msg: "Erro ao salvar na nuvem: " + err.message, type: "err" });
+    }
     return;
   }
   if (state.serverMode) {
@@ -165,11 +257,18 @@ export async function abrirPastaProjeto() {
 
 let silentSaveTimer = null;
 export function salvarProjetoSilencioso() {
-  if (!state.serverMode || !state.hasProject) return;
+  if ((!state.serverMode && !state.cloudMode) || !state.hasProject) return;
   clearTimeout(silentSaveTimer);
+  const delay = state.cloudMode ? 650 : 40;
   silentSaveTimer = setTimeout(async () => {
     try {
       setSaving(true);
+      if (state.cloudMode) {
+        await cloudSaveProjeto(state.cloudProjectId, state.projeto);
+        setSaving(false);
+        setDirty(false);
+        return;
+      }
       const resp = await fetch("/api/salvar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -187,13 +286,40 @@ export function salvarProjetoSilencioso() {
     } catch {
       setSaving(false);
     }
-  }, 40);
+  }, delay);
 }
 
 export async function exportarPdfComProgresso(buildOfflinePrintCb) {
   const selecionadas = (state.projeto.pranchas || []).filter(p => p.selecionada !== false);
   if (!selecionadas.length) {
     emit("toast", { msg: "Marque pelo menos 1 prancha para exportar o PDF.", type: "warn" });
+    return;
+  }
+
+  if (state.cloudMode) {
+    emit("pdfProgress", { state: "start", done: 0, total: selecionadas.length });
+    try {
+      const resp = await fetch("/api/exportar-pdf", {
+        method: "POST",
+        headers: cloudAuthHeaders(),
+        body: JSON.stringify({
+          projeto: state.projeto,
+          idsSelecionadas: selecionadas.map(p => p.id)
+        })
+      });
+      if (!resp.ok) {
+        const ej = await resp.json().catch(() => ({}));
+        emit("pdfProgress", { state: "error", msg: ej.error || "Erro ao gerar PDF na nuvem." });
+        return;
+      }
+      const blob = await resp.blob();
+      const filename = extractFilenameFromHeader(resp, `${state.projeto.cliente || "Detalhamento"}.pdf`);
+      triggerBlobDownload(blob, filename);
+      emit("pdfProgress", { state: "ready", done: selecionadas.length, total: selecionadas.length, filename, driveOk: false });
+      emit("toast", { msg: `PDF baixado (${selecionadas.length} prancha(s)).`, type: "ok" });
+    } catch (err) {
+      emit("pdfProgress", { state: "error", msg: err.message });
+    }
     return;
   }
 
@@ -266,11 +392,13 @@ export async function exportarPdfComProgresso(buildOfflinePrintCb) {
 }
 
 export async function carregarConfigAPI() {
+  if (state.cloudMode) return cloudGetConfig();
   const resp = await fetch("/api/config");
   return resp.json();
 }
 
 export async function salvarConfigAPI(config) {
+  if (state.cloudMode) return cloudSaveConfig(config);
   const resp = await fetch("/api/config", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -289,11 +417,27 @@ export async function criarPastaDriveAPI(pastaBase) {
 }
 
 export async function proximoPedidoAPI() {
+  if (state.cloudMode) return cloudProximoPedido();
   const resp = await fetch("/api/proximo-pedido", { method: "POST" });
   return resp.json();
 }
 
 export async function gerarOrcamentoAPI(projeto, formato) {
+  if (state.cloudMode) {
+    const resp = await fetch("/api/gerar-orcamento", {
+      method: "POST",
+      headers: cloudAuthHeaders(),
+      body: JSON.stringify({ projeto, config: state.config, formato })
+    });
+    if (!resp.ok) {
+      const ej = await resp.json().catch(() => ({}));
+      return { ok: false, error: ej.error || "Falha ao gerar orçamento." };
+    }
+    const blob = await resp.blob();
+    const fn = extractFilenameFromHeader(resp, `Orcamento.${formato}`);
+    triggerBlobDownload(blob, fn);
+    return { ok: true, cloudDownload: true, filename: fn };
+  }
   const resp = await fetch("/api/gerar-orcamento", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -303,6 +447,21 @@ export async function gerarOrcamentoAPI(projeto, formato) {
 }
 
 export async function gerarContratoAPI(projeto, formato) {
+  if (state.cloudMode) {
+    const resp = await fetch("/api/gerar-contrato", {
+      method: "POST",
+      headers: cloudAuthHeaders(),
+      body: JSON.stringify({ projeto, config: state.config, formato })
+    });
+    if (!resp.ok) {
+      const ej = await resp.json().catch(() => ({}));
+      return { ok: false, error: ej.error || "Falha ao gerar contrato." };
+    }
+    const blob = await resp.blob();
+    const fn = extractFilenameFromHeader(resp, `Contrato.${formato}`);
+    triggerBlobDownload(blob, fn);
+    return { ok: true, cloudDownload: true, filename: fn };
+  }
   const resp = await fetch("/api/gerar-contrato", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -312,12 +471,28 @@ export async function gerarContratoAPI(projeto, formato) {
 }
 
 export async function listarRendersProjetoAPI() {
+  if (state.cloudMode) return { ok: true, pastas: [], arquivosPromob: [] };
   const pd = state.projeto?.pastaProjeto ? `?projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
   const resp = await fetch(`/api/renders-projeto${pd}`);
   return resp.json();
 }
 
 export async function gerarApresentacaoAPI(projeto, formato) {
+  if (state.cloudMode) {
+    const resp = await fetch("/api/exportar-apresentacao", {
+      method: "POST",
+      headers: cloudAuthHeaders(),
+      body: JSON.stringify({ projeto, config: state.config, formato })
+    });
+    if (!resp.ok) {
+      const ej = await resp.json().catch(() => ({}));
+      return { ok: false, error: ej.error || "Falha ao gerar apresentação." };
+    }
+    const blob = await resp.blob();
+    const fn = extractFilenameFromHeader(resp, `Apresentacao.${formato}`);
+    triggerBlobDownload(blob, fn);
+    return { ok: true, cloudDownload: true, filename: fn };
+  }
   const resp = await fetch("/api/gerar-apresentacao", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -381,12 +556,22 @@ export async function importarPromobAPI(payload) {
   return resp.json();
 }
 
+export async function importarPromobUploadAPI(payload) {
+  const resp = await fetch("/api/importar-promob-upload", {
+    method: "POST",
+    headers: cloudAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return resp.json();
+}
+
 export async function gerarOrcamentoIaAPI(projeto) {
   const resp = await fetch("/api/orcamento-ia", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: state.cloudMode ? cloudAuthHeaders() : { "Content-Type": "application/json" },
     body: JSON.stringify({
       projeto,
+      config: state.cloudMode ? state.config : undefined,
       projectDir: projeto?.pastaProjeto || ""
     })
   });
@@ -396,7 +581,7 @@ export async function gerarOrcamentoIaAPI(projeto) {
 export async function testarIaAPI(apiKey, modelo) {
   const resp = await fetch("/api/testar-ia", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: state.cloudMode ? cloudAuthHeaders() : { "Content-Type": "application/json" },
     body: JSON.stringify({ apiKey, modelo })
   });
   return resp.json();

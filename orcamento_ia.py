@@ -125,24 +125,30 @@ def _preparar_imagem_b64(src: str, project_dir: str, app_dir: str, max_side: int
     s = str(src or "").strip()
     if not s:
         return None
-    if s.startswith("data:") and "," in s:
-        try:
-            _, b64 = s.split(",", 1)
-            raw = base64.b64decode(b64)
-        except Exception:
-            return None
-    else:
-        cands = [Path(s)] if os.path.isabs(s) else [
-            Path(project_dir) / s,
-            Path(app_dir) / s,
-        ]
-        for c in cands:
+    try:
+        import cloud_media as cm
+        raw = cm.fetch_media_bytes(s, project_dir, app_dir)
+    except Exception:
+        raw = None
+    if not raw:
+        if s.startswith("data:") and "," in s:
             try:
-                if c.is_file():
-                    raw = c.read_bytes()
-                    break
+                _, b64 = s.split(",", 1)
+                raw = base64.b64decode(b64)
             except Exception:
-                continue
+                return None
+        else:
+            cands = [Path(s)] if os.path.isabs(s) else [
+                Path(project_dir) / s,
+                Path(app_dir) / s,
+            ]
+            for c in cands:
+                try:
+                    if c.is_file():
+                        raw = c.read_bytes()
+                        break
+                except Exception:
+                    continue
     if not raw:
         return None
     try:

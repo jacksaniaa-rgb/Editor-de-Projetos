@@ -21,8 +21,14 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
-import cv2
-import numpy as np
+try:
+    import cv2
+    import numpy as np
+    _HAS_CV2 = True
+except ImportError:
+    cv2 = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
+    _HAS_CV2 = False
 import pymupdf
 from PIL import Image
 
@@ -753,6 +759,8 @@ def localizar_prints(pasta_cliente: Path, explicit_prints: str | None = None) ->
 
 
 def imread_unicode(path: Path):
+    if not _HAS_CV2:
+        return None
     data = np.fromfile(str(path), dtype=np.uint8)
     if data.size == 0:
         return None
@@ -765,6 +773,38 @@ def detectar_contorno_e_arestas(img_path: Path) -> dict:
     (excluindo margens brancas) e extrai picos reais de arestas verticais e horizontais.
     Retorna tudo normalizado em [0..1], além das dimensões originais.
     """
+    if not _HAS_CV2:
+        try:
+            with Image.open(str(img_path)) as im:
+                w, h = im.size
+                gray = im.convert("L")
+                scale = min(1.0, 320.0 / max(1, max(w, h)))
+                sw, sh = max(16, int(w * scale)), max(16, int(h * scale))
+                small = gray.resize((sw, sh))
+                mask = small.point(lambda p: 255 if p < 245 else 0)
+                bb = mask.getbbox()
+                if bb:
+                    bx0 = max(0.03, min(0.45, bb[0] / sw))
+                    by0 = max(0.03, min(0.45, bb[1] / sh))
+                    bx1 = min(0.97, max(bx0 + 0.18, bb[2] / sw))
+                    by1 = min(0.95, max(by0 + 0.18, bb[3] / sh))
+                else:
+                    bx0, by0, bx1, by1 = 0.08, 0.08, 0.92, 0.88
+                return {
+                    "w": w,
+                    "h": h,
+                    "bbox": (round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)),
+                    "v_edges": [round(bx0, 4), round((bx0 + bx1) / 2, 4), round(bx1, 4)],
+                    "h_edges": [round(by0, 4), round((by0 + by1) / 2, 4), round(by1, 4)],
+                }
+        except Exception:
+            return {
+                "w": 1920, "h": 1080,
+                "bbox": (0.12, 0.12, 0.88, 0.84),
+                "v_edges": [0.12, 0.50, 0.88],
+                "h_edges": [0.12, 0.50, 0.84],
+            }
+
     img = imread_unicode(img_path)
     if img is None:
         return {

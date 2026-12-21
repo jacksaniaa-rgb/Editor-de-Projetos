@@ -818,8 +818,8 @@ function renderBlockProps() {
 // =============================================================================
 
 async function executarExportacaoApresentacao(formato) {
-  if (!state.serverMode) {
-    emit("toast", { msg: "Disponível apenas com o servidor local ativo.", type: "warn" });
+  if (!state.serverMode && !state.cloudMode) {
+    emit("toast", { msg: "Disponível apenas com o servidor ativo.", type: "warn" });
     return;
   }
   const paginas = state.projeto.apresentacao?.paginas || [];
@@ -831,6 +831,10 @@ async function executarExportacaoApresentacao(formato) {
     const res = await gerarApresentacaoAPI(state.projeto, formato);
     if (!res.ok) {
       emit("toast", { msg: res.error || "Falha ao gerar apresentação.", type: "err" });
+      return;
+    }
+    if (res.cloudDownload) {
+      emit("toast", { msg: `${res.filename || "Apresentação"} baixada.`, type: "ok" });
       return;
     }
     const arqs = res.arquivos || [];
@@ -893,7 +897,7 @@ export async function renderApresentacao() {
               <button type="button" class="btn-outline btn-xs" id="ap-sel-all">Todas</button>
               <button type="button" class="btn-outline btn-xs" id="ap-sel-none">Nenhuma</button>
             </div>
-            <div id="ap-folder-import-row" style="display:flex;flex-direction:column;gap:5px;">
+            <div id="ap-folder-import-row" style="display:${state.cloudMode ? "none" : "flex"};flex-direction:column;gap:5px;">
               <div style="display:flex;gap:4px;align-items:center;">
                 <select id="ap-folder-sel" style="flex:1;font-size:12px;padding:5px 7px;min-width:0;">
                   <option value="">Carregando pastas do projeto...</option>

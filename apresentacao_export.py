@@ -57,6 +57,13 @@ def _hex_to_rgb01(hex_str: str | None, fallback: tuple[float, float, float] = (8
 def _resolver_arquivo_ou_data(src: str | None, project_dir: str, app_dir: str) -> bytes | None:
     if not src:
         return None
+    try:
+        import cloud_media as cm
+        raw = cm.fetch_media_bytes(src, project_dir, app_dir)
+        if raw:
+            return raw
+    except Exception:
+        pass
     s = str(src).strip()
     if s.startswith("data:") and "," in s:
         try:

@@ -15,6 +15,7 @@ import {
 import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, setActiveTab } from "./documentos.js";
 import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
 import { abrirModalImportarPromob, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
+import { cloudSignIn, cloudSignUp, cloudSignOut, cloudCheckMembership } from "./cloud.js";
 
 function renderAll() {
   renderStage();
@@ -321,6 +322,89 @@ function wireKeyboardShortcuts() {
   });
 }
 
+function wireCloudAuthUI() {
+  const screen = document.getElementById("cloud-auth-screen");
+  const formWrap = document.getElementById("cloud-auth-form-wrap");
+  const pendingWrap = document.getElementById("cloud-auth-pending-wrap");
+  const pendingEmail = document.getElementById("auth-pending-email");
+  const tabLogin = document.getElementById("auth-tab-login");
+  const tabSignup = document.getElementById("auth-tab-signup");
+  const nomeWrap = document.getElementById("auth-nome-wrap");
+  const submitBtn = document.getElementById("auth-submit-btn");
+  const msgEl = document.getElementById("auth-msg");
+  const form = document.getElementById("cloud-auth-form");
+  const btnLogout = document.getElementById("btn-cloud-logout");
+
+  if (btnLogout) {
+    btnLogout.style.display = state.cloudMode ? "" : "none";
+    const lbl = document.getElementById("cloud-logout-lbl");
+    if (lbl && state.cloudUser?.email) lbl.textContent = "Sair (" + state.cloudUser.email.split("@")[0] + ")";
+    btnLogout.onclick = async () => {
+      await cloudSignOut();
+      window.location.href = "/";
+    };
+  }
+  document.getElementById("auth-pending-logout")?.addEventListener("click", async () => {
+    await cloudSignOut();
+    window.location.href = "/";
+  });
+
+  if (!screen || !form) return;
+  let mode = "login";
+  const setAuthMode = (m) => {
+    mode = m;
+    tabLogin?.classList.toggle("active", m === "login");
+    tabSignup?.classList.toggle("active", m === "signup");
+    if (nomeWrap) nomeWrap.style.display = m === "signup" ? "" : "none";
+    if (submitBtn) submitBtn.textContent = m === "signup" ? "Criar Conta" : "Entrar";
+    if (msgEl) msgEl.style.display = "none";
+  };
+  tabLogin?.addEventListener("click", () => setAuthMode("login"));
+  tabSignup?.addEventListener("click", () => setAuthMode("signup"));
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = document.getElementById("auth-email")?.value || "";
+    const password = document.getElementById("auth-password")?.value || "";
+    const nome = document.getElementById("auth-nome")?.value || "";
+    if (msgEl) msgEl.style.display = "none";
+    submitBtn.disabled = true;
+    try {
+      if (mode === "login") {
+        await cloudSignIn(email, password);
+        window.location.reload();
+      } else {
+        const res = await cloudSignUp(email, password, nome);
+        if (res.needsEmailConfirm) {
+          if (msgEl) {
+            msgEl.className = "doc-alert ok";
+            msgEl.textContent = "Conta criada! Confira seu e-mail para confirmar o cadastro e depois clique em Entrar.";
+            msgEl.style.display = "block";
+          }
+          setAuthMode("login");
+        } else {
+          const mem = await cloudCheckMembership();
+          if (!mem.isMember) {
+            if (formWrap) formWrap.style.display = "none";
+            if (pendingWrap) pendingWrap.style.display = "flex";
+            if (pendingEmail) pendingEmail.textContent = email;
+          } else {
+            window.location.reload();
+          }
+        }
+      }
+    } catch (err) {
+      if (msgEl) {
+        msgEl.className = "doc-alert err";
+        msgEl.textContent = err.message || "Falha na autenticação.";
+        msgEl.style.display = "block";
+      }
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+}
+
 async function init() {
   applyTheme(state.theme);
   injectStaticIcons();
@@ -335,6 +419,29 @@ async function init() {
   applyZoom();
 
   const loadRes = await checkServerAndLoad();
+  wireCloudAuthUI();
+
+  const authScreen = document.getElementById("cloud-auth-screen");
+  const formWrap = document.getElementById("cloud-auth-form-wrap");
+  const pendingWrap = document.getElementById("cloud-auth-pending-wrap");
+  if (loadRes === "cloud-auth") {
+    if (authScreen) authScreen.style.display = "flex";
+    if (formWrap) formWrap.style.display = "block";
+    if (pendingWrap) pendingWrap.style.display = "none";
+    document.title = "Entrar — Editor de Detalhamento";
+    return;
+  }
+  if (loadRes === "cloud-pending") {
+    if (authScreen) authScreen.style.display = "flex";
+    if (formWrap) formWrap.style.display = "none";
+    if (pendingWrap) pendingWrap.style.display = "flex";
+    const pe = document.getElementById("auth-pending-email");
+    if (pe) pe.textContent = state.cloudUser?.email || "";
+    document.title = "Aguardando liberação — Editor de Detalhamento";
+    return;
+  }
+  if (authScreen) authScreen.style.display = "none";
+
   await initDocumentos();
 
   if (loadRes === "home") {

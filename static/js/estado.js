@@ -25,6 +25,10 @@ function readJsonLS(key, fallback) {
 
 export const state = {
   serverMode: false,
+  cloudMode: false,
+  cloudUser: null,
+  cloudMember: null,
+  cloudProjectId: "",
   hasProject: false,
   projectPath: "",
   projeto: {

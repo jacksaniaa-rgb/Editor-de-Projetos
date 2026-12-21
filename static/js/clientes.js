@@ -8,10 +8,20 @@ import {
   escolherArquivoAPI,
   escolherPastaAPI,
   importarPromobAPI,
+  importarPromobUploadAPI,
   listarProjetosRecentesAPI,
   listarRendersProjetoAPI,
-  removerProjetoRecenteAPI
+  removerProjetoRecenteAPI,
+  salvarProjetoSilencioso,
+  uploadOrInlineAsset
 } from "./api.js";
+import {
+  cloudCreateProjeto,
+  cloudDeleteProjeto,
+  cloudGetProjeto,
+  cloudListProjetos,
+  cloudPreloadSignedUrls
+} from "./cloud.js";
 import { resetApresentacaoCache } from "./apresentacao.js";
 import { ensureDocStructures, setActiveTab } from "./documentos.js";
 import { syncOnlyMarkedState } from "./pranchas.js";
@@ -32,14 +42,20 @@ export function atualizarTituloPagina() {
 export async function abrirClienteNoEditor(projPath, abaInicial = null) {
   if (!projPath) return;
   try {
-    const res = await abrirProjetoPorCaminhoAPI(projPath);
+    const res = state.cloudMode
+      ? await cloudGetProjeto(projPath)
+      : await abrirProjetoPorCaminhoAPI(projPath);
     if (!res.ok || !res.projeto) {
       emit("toast", { msg: res.error || "Não foi possível abrir o projeto.", type: "err" });
       return;
     }
+    if (state.cloudMode) {
+      await cloudPreloadSignedUrls(res.projeto, state.config);
+      state.cloudProjectId = res.id || projPath;
+    }
     state.projeto = res.projeto;
     state.projectPath = res.path || projPath;
-    if (!state.projeto.pastaProjeto && state.projectPath) {
+    if (!state.cloudMode && !state.projeto.pastaProjeto && state.projectPath) {
       state.projeto.pastaProjeto = state.projectPath.replace(/[\\/][^\\/]+$/, "");
     }
     state.hasProject = true;
@@ -51,7 +67,9 @@ export async function abrirClienteNoEditor(projPath, abaInicial = null) {
     resetApresentacaoCache();
 
     try {
-      const targetUrl = `/?projeto=${encodeURIComponent(state.projectPath)}`;
+      const targetUrl = state.cloudMode
+        ? `/?projetoId=${encodeURIComponent(state.cloudProjectId)}`
+        : `/?projeto=${encodeURIComponent(state.projectPath)}`;
       window.history.replaceState(null, "", targetUrl);
     } catch { /* ignore */ }
     atualizarTituloPagina();
@@ -76,6 +94,7 @@ export function fecharProjetoParaHome() {
   const ir = () => {
     state.hasProject = false;
     state.projectPath = "";
+    state.cloudProjectId = "";
     state.projeto = {
       schemaVersion: "1.0",
       app: "Editor de Detalhamento",
@@ -144,7 +163,7 @@ export async function renderClientesHome() {
   document.getElementById("cli-btn-novo")?.addEventListener("click", abrirModalNovoCliente);
 
   const wrap = document.getElementById("cli-list-wrap");
-  if (!state.serverMode) {
+  if (!state.serverMode && !state.cloudMode) {
     if (wrap) {
       wrap.innerHTML = `<div class="empty-state">${iconSvg("folderOpen")}<span>Modo offline ativo. Clique em <b>Abrir arquivo (.json)</b> acima para carregar um projeto.</span></div>`;
     }
@@ -152,22 +171,25 @@ export async function renderClientesHome() {
   }
 
   try {
-    const res = await listarProjetosRecentesAPI();
-    const lista = res.ok ? (res.projetos || []) : [];
+    const lista = state.cloudMode
+      ? await cloudListProjetos()
+      : ((await listarProjetosRecentesAPI()).ok ? (await listarProjetosRecentesAPI()).projetos || [] : []);
     if (!wrap) return;
     if (!lista.length) {
       wrap.innerHTML = `
         <div class="empty-state" style="grid-column:1 / -1;">
           ${iconSvg("users")}
-          <span>Nenhum cliente recente ainda. Clique em <b>+ Novo Cliente</b> para começar pela Apresentação e Orçamento.</span>
+          <span>Nenhum cliente cadastrado ainda. Clique em <b>+ Novo Cliente</b> para começar pela Apresentação e Orçamento.</span>
         </div>`;
       return;
     }
 
     wrap.innerHTML = lista.map((p, idx) => {
-      const urlNovaGuia = `/?projeto=${encodeURIComponent(p.path)}`;
+      const urlNovaGuia = state.cloudMode
+        ? `/?projetoId=${encodeURIComponent(p.id || p.path)}`
+        : `/?projeto=${encodeURIComponent(p.path)}`;
       const statusBadge = p.existe
-        ? `<span class="pill-tag pill-ok">Pronto</span>`
+        ? `<span class="pill-tag pill-ok">${state.cloudMode ? "Nuvem" : "Pronto"}</span>`
         : `<span class="pill-tag pill-warn">Pasta não encontrada</span>`;
       return `
         <article class="cliente-card" data-idx="${idx}">
@@ -175,7 +197,7 @@ export async function renderClientesHome() {
             <div class="cliente-icon">${iconSvg("users")}</div>
             <div class="cliente-card-info">
               <div class="cliente-card-title">${escapeHtml(p.cliente || "Cliente")}</div>
-              <div class="cliente-card-path" title="${escapeHtml(p.pastaProjeto || p.path)}">${escapeHtml(p.pastaProjeto || p.path)}</div>
+              <div class="cliente-card-path" title="${escapeHtml(p.pastaProjeto || p.path)}">${escapeHtml(p.atualizadoEm || p.pastaProjeto || p.path)}</div>
             </div>
             ${statusBadge}
           </div>
@@ -185,9 +207,9 @@ export async function renderClientesHome() {
             <span class="pill-tag">${Number(p.pranchasCount || 0)} pranchas</span>
           </div>
           <div class="cliente-card-actions">
-            <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
+            <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.id || p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
             <a href="${escapeHtml(urlNovaGuia)}" target="_blank" rel="noopener" class="btn-outline btn-sm cli-tab-btn" style="text-decoration:none;">${iconSvg("externalLink")}<span>Nova guia</span></a>
-            <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(p.path)}" title="Remover da lista de recentes (não apaga arquivos)">${iconSvg("x")}</button>
+            <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(p.id || p.path)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
           </div>
         </article>`;
     }).join("");
@@ -197,6 +219,19 @@ export async function renderClientesHome() {
     });
     wrap.querySelectorAll(".cli-rm-btn").forEach(btn => {
       btn.addEventListener("click", async () => {
+        if (state.cloudMode) {
+          emit("confirm", {
+            title: "Excluir cliente da nuvem?",
+            msg: `Tem certeza que deseja excluir "${btn.dataset.nome || "este cliente"}"? Essa ação remove o projeto do banco de dados da loja.`,
+            okLabel: "Excluir",
+            onOk: async () => {
+              await cloudDeleteProjeto(btn.dataset.path);
+              emit("toast", { msg: "Cliente excluído.", type: "ok" });
+              renderClientesHome();
+            }
+          });
+          return;
+        }
         await removerProjetoRecenteAPI(btn.dataset.path);
         renderClientesHome();
       });
@@ -211,8 +246,10 @@ export function abrirModalNovoCliente() {
   if (!modal) return;
   const inpCli = document.getElementById("nc-cliente");
   const inpPasta = document.getElementById("nc-pasta");
+  const pastaWrap = document.getElementById("nc-pasta-wrap");
   if (inpCli) inpCli.value = "";
   if (inpPasta) inpPasta.value = "";
+  if (pastaWrap) pastaWrap.style.display = state.cloudMode ? "none" : "";
   modal.classList.add("open");
   inpCli?.focus();
 
@@ -239,7 +276,7 @@ export function abrirModalNovoCliente() {
       inpCli?.focus();
       return;
     }
-    if (!pasta) {
+    if (!state.cloudMode && !pasta) {
       emit("toast", { msg: "Informe a pasta do cliente.", type: "warn" });
       inpPasta?.focus();
       return;
@@ -248,13 +285,15 @@ export function abrirModalNovoCliente() {
     const oldTxt = btnCreate.textContent;
     btnCreate.textContent = "Criando...";
     try {
-      const res = await criarNovoProjetoAPI(cliente, pasta);
+      const res = state.cloudMode
+        ? await cloudCreateProjeto(cliente)
+        : await criarNovoProjetoAPI(cliente, pasta);
       if (!res.ok) {
         emit("toast", { msg: res.error || "Erro ao criar projeto.", type: "err" });
         return;
       }
       modal.classList.remove("open");
-      await abrirClienteNoEditor(res.path, "apresentacao");
+      await abrirClienteNoEditor(res.id || res.path, "apresentacao");
     } catch (err) {
       emit("toast", { msg: "Erro ao criar cliente: " + err.message, type: "err" });
     } finally {
@@ -265,27 +304,98 @@ export function abrirModalNovoCliente() {
 }
 
 export async function abrirModalImportarPromob() {
-  if (!state.serverMode || !state.hasProject) {
-    emit("toast", { msg: "Abra um cliente no servidor local antes de importar do Promob.", type: "warn" });
+  if ((!state.serverMode && !state.cloudMode) || !state.hasProject) {
+    emit("toast", { msg: "Abra um cliente antes de importar do Promob.", type: "warn" });
     return;
   }
   const modal = document.getElementById("modal-importar-promob");
   if (!modal) return;
 
+  const localFields = document.getElementById("ip-local-fields");
+  const cloudFields = document.getElementById("ip-cloud-fields");
+  if (localFields) localFields.style.display = state.cloudMode ? "none" : "flex";
+  if (cloudFields) cloudFields.style.display = state.cloudMode ? "flex" : "none";
+
+  const chkOrc = document.getElementById("ip-usar-orc");
+  const btnRun = document.getElementById("ip-btn-run");
+  if (chkOrc) chkOrc.checked = true;
+  document.getElementById("ip-btn-cancel").onclick = () => modal.classList.remove("open");
+  modal.classList.add("open");
+
+  if (state.cloudMode) {
+    const inpSavFile = document.getElementById("ip-sav-file");
+    const inpPrintsFiles = document.getElementById("ip-prints-files");
+    if (inpSavFile) inpSavFile.value = "";
+    if (inpPrintsFiles) inpPrintsFiles.value = "";
+    btnRun.onclick = async () => {
+      const savFile = inpSavFile?.files?.[0];
+      if (!savFile) {
+        emit("toast", { msg: "Selecione o arquivo .sav ou .promob.", type: "warn" });
+        return;
+      }
+      btnRun.disabled = true;
+      const oldTxt = btnRun.textContent;
+      btnRun.textContent = "Enviando e processando...";
+      try {
+        const savB64 = await new Promise((res, rej) => {
+          const rd = new FileReader();
+          rd.onload = () => res(String(rd.result || ""));
+          rd.onerror = rej;
+          rd.readAsDataURL(savFile);
+        });
+        const printFiles = Array.from(inpPrintsFiles?.files || []);
+        const uploadedPrints = [];
+        for (const f of printFiles) {
+          const asset = await uploadOrInlineAsset(f);
+          uploadedPrints.push({ nome: f.name, src: asset.src, w: asset.w, h: asset.h });
+        }
+        const res = await importarPromobUploadAPI({
+          savName: savFile.name,
+          savBase64: savB64,
+          prints: uploadedPrints,
+          cliente: state.projeto.orcamento?.cliente || state.projeto.cliente || "",
+          orcamentoItens: chkOrc?.checked ? (state.projeto.orcamento?.itens || []) : null
+        });
+        if (!res.ok) {
+          emit("toast", { msg: res.error || "Falha ao processar arquivo Promob.", type: "err" });
+          return;
+        }
+        state.projeto.pranchas = res.pranchas || [];
+        await cloudPreloadSignedUrls(state.projeto, state.config);
+        state.activePranchaIdx = 0;
+        state.selectedItem = null;
+        state.undoStack = [];
+        state.redoStack = [];
+        ensureDocStructures();
+        syncOnlyMarkedState();
+        ensureActivePranchaIsMarked();
+        emit("renderAll");
+        emit("applyZoom");
+        salvarProjetoSilencioso();
+        modal.classList.remove("open");
+        emit("toast", {
+          msg: `${state.projeto.pranchas.length} prancha(s) gerada(s) do Promob! Apresentação, Orçamento e Contrato preservados.`,
+          type: "ok"
+        });
+      } catch (err) {
+        emit("toast", { msg: "Erro ao importar Promob: " + err.message, type: "err" });
+      } finally {
+        btnRun.disabled = false;
+        btnRun.textContent = oldTxt;
+      }
+    };
+    return;
+  }
+
   const selSav = document.getElementById("ip-sav-sel");
   const inpSav = document.getElementById("ip-sav-path");
   const selPrints = document.getElementById("ip-prints-sel");
   const inpPrints = document.getElementById("ip-prints-dir");
-  const chkOrc = document.getElementById("ip-usar-orc");
-  const btnRun = document.getElementById("ip-btn-run");
 
   if (inpSav) inpSav.value = state.projeto.fontes?.sav || "";
   if (inpPrints) inpPrints.value = state.projeto.fontes?.pastaPrints || "";
-  if (chkOrc) chkOrc.checked = true;
   if (selSav) { selSav.innerHTML = ""; selSav.style.display = "none"; }
   if (selPrints) { selPrints.innerHTML = ""; selPrints.style.display = "none"; }
-
-  modal.classList.add("open");
 
   try {
     const scan = await listarRendersProjetoAPI();

@@ -6,6 +6,13 @@ import { openConfirmModal } from "./ui.js";
 import { renderApresentacao } from "./apresentacao.js";
 import { renderClientesHome } from "./clientes.js";
 import {
+  cloudListMembros,
+  cloudListConvites,
+  cloudConvidarEmail,
+  cloudRemoverConvite,
+  cloudRemoverMembro
+} from "./cloud.js";
+import {
   abrirCaminhoNoSistema,
   abrirPastaProjeto,
   carregarConfigAPI,
@@ -1215,8 +1222,8 @@ export function renderOrcamento() {
     }
   });
   document.getElementById("orc-btn-ia")?.addEventListener("click", async () => {
-    if (!state.serverMode) {
-      emit("toast", { msg: "Disponível apenas com o servidor local ativo.", type: "warn" });
+    if (!state.serverMode && !state.cloudMode) {
+      emit("toast", { msg: "Disponível apenas com o servidor ativo.", type: "warn" });
       return;
     }
     const apiKey = String(state.config?.ia?.apiKey || "").trim();
@@ -1956,8 +1963,8 @@ async function gerarContratoComValidacao(formato) {
 }
 
 async function executarGeracaoDocumento(tipo, formato) {
-  if (!state.serverMode) {
-    emit("toast", { msg: "Disponível apenas com o servidor local ativo.", type: "warn" });
+  if (!state.serverMode && !state.cloudMode) {
+    emit("toast", { msg: "Disponível apenas com o servidor ativo.", type: "warn" });
     return;
   }
   try {
@@ -1966,6 +1973,10 @@ async function executarGeracaoDocumento(tipo, formato) {
       : await gerarContratoAPI(state.projeto, formato);
     if (!res.ok) {
       emit("toast", { msg: res.error || "Falha ao gerar arquivo.", type: "err" });
+      return;
+    }
+    if (res.cloudDownload) {
+      emit("toast", { msg: `${res.filename || "Documento"} baixado.`, type: "ok" });
       return;
     }
     const arqs = res.arquivos || [];
@@ -2045,6 +2056,13 @@ export async function openConfigModal(paneOverride = null) {
 function renderConfigBody() {
   const body = document.getElementById("cfg-body");
   if (!body || !cfgDraft) return;
+  const tabEquipe = document.getElementById("cfg-tab-equipe");
+  if (tabEquipe) {
+    tabEquipe.style.display = (state.cloudMode && state.cloudMember?.papel === "admin") ? "" : "none";
+  }
+  if (cfgPane === "equipe" && !(state.cloudMode && state.cloudMember?.papel === "admin")) {
+    cfgPane = "empresa";
+  }
   document.querySelectorAll(".cfg-tab").forEach(t => t.classList.toggle("active", t.dataset.cfgPane === cfgPane));
 
   const emp = cfgDraft.empresa || (cfgDraft.empresa = {});
@@ -2057,6 +2075,14 @@ function renderConfigBody() {
 
   if (cfgPane === "empresa") {
     body.innerHTML = `
+      ${state.cloudMode ? `
+      <div class="doc-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <span style="font-size:12.5px;color:var(--text-muted);">Já usa o app no computador? Importe seu <code>config.json</code> local para preencher CNPJ, PIX e Base de Preços de uma vez.</span>
+        <label class="btn-outline btn-xs" style="cursor:pointer;">
+          Importar config.json
+          <input type="file" id="cfg-import-json-file" accept=".json" style="display:none;">
+        </label>
+      </div>` : ""}
       <div class="doc-card">
         <div class="doc-card-head"><span>Dados da Empresa</span></div>
         <div class="doc-grid-2">
@@ -2112,8 +2138,101 @@ function renderConfigBody() {
     bind("cfg-cta-cnpj", conta, "cnpj");
     bind("cfg-cta-raz", conta, "razaoSocial");
     bind("cfg-cta-pix", conta, "pix");
+    document.getElementById("cfg-import-json-file")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (parsed && typeof parsed === "object") {
+          cfgDraft = parsed;
+          renderConfigBody();
+          emit("toast", { msg: "config.json carregado! Clique em Salvar Configurações para enviar para a nuvem.", type: "ok" });
+        }
+      } catch (err) {
+        emit("toast", { msg: "Arquivo JSON inválido: " + err.message, type: "err" });
+      }
+    });
+  } else if (cfgPane === "equipe") {
+    body.innerHTML = `
+      <div class="doc-card">
+        <div class="doc-card-head"><span>Convidar Membro da Loja</span></div>
+        <div style="font-size:12.5px;color:var(--text-muted);">Adicione o e-mail de um projetista. Quando essa pessoa clicar em <b>Criar Conta</b> com esse mesmo e-mail, ela entra automaticamente na equipe da loja.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+          <label class="fld" style="flex:2 1 220px;"><span>E-mail</span><input type="email" id="cfg-eq-email" placeholder="projetista@email.com"></label>
+          <label class="fld" style="flex:1 1 130px;"><span>Papel</span>
+            <select id="cfg-eq-papel">
+              <option value="membro">Membro (Projetista)</option>
+              <option value="admin">Administrador</option>
+            </select>
+          </label>
+          <button type="button" class="btn-primary btn-sm" id="cfg-eq-add">+ Liberar E-mail</button>
+        </div>
+      </div>
+      <div class="doc-card">
+        <div class="doc-card-head"><span>Convites Pendentes</span></div>
+        <div id="cfg-eq-convites" style="font-size:12.5px;color:var(--text-muted);">Carregando...</div>
+      </div>
+      <div class="doc-card">
+        <div class="doc-card-head"><span>Equipe Ativa</span></div>
+        <div id="cfg-eq-membros" style="font-size:12.5px;color:var(--text-muted);">Carregando...</div>
+      </div>`;
+
+    const refreshEquipe = async () => {
+      try {
+        const [mems, convs] = await Promise.all([cloudListMembros(), cloudListConvites()]);
+        const cEl = document.getElementById("cfg-eq-convites");
+        if (cEl) {
+          cEl.innerHTML = (convs || []).length
+            ? (convs || []).map(c => `
+                <div class="tp-row" style="padding:8px 10px;margin-bottom:6px;">
+                  <span><b>${escapeHtml(c.email)}</b> <span class="pill-tag">${escapeHtml(c.papel)}</span></span>
+                  <button type="button" class="btn-danger-outline btn-xs cfg-eq-rm-conv" data-email="${escapeHtml(c.email)}">Remover</button>
+                </div>`).join("")
+            : `<span>Nenhum convite pendente.</span>`;
+          cEl.querySelectorAll(".cfg-eq-rm-conv").forEach(b => b.addEventListener("click", async () => {
+            await cloudRemoverConvite(b.dataset.email);
+            refreshEquipe();
+          }));
+        }
+        const mEl = document.getElementById("cfg-eq-membros");
+        if (mEl) {
+          mEl.innerHTML = (mems || []).map(m => `
+            <div class="tp-row" style="padding:8px 10px;margin-bottom:6px;">
+              <span><b>${escapeHtml(m.nome || m.email)}</b> (${escapeHtml(m.email)}) <span class="pill-tag ${m.papel === "admin" ? "pill-ok" : ""}">${escapeHtml(m.papel)}</span></span>
+              ${m.user_id !== state.cloudUser?.id
+                ? `<button type="button" class="btn-danger-outline btn-xs cfg-eq-rm-mem" data-uid="${escapeHtml(m.user_id)}">Remover</button>`
+                : `<span class="pill-tag">Você</span>`}
+            </div>`).join("");
+          mEl.querySelectorAll(".cfg-eq-rm-mem").forEach(b => b.addEventListener("click", async () => {
+            await cloudRemoverMembro(b.dataset.uid);
+            refreshEquipe();
+          }));
+        }
+      } catch (err) {
+        emit("toast", { msg: "Erro ao carregar equipe: " + err.message, type: "err" });
+      }
+    };
+    refreshEquipe();
+    document.getElementById("cfg-eq-add")?.addEventListener("click", async () => {
+      const email = String(document.getElementById("cfg-eq-email")?.value || "").trim().toLowerCase();
+      const papel = document.getElementById("cfg-eq-papel")?.value || "membro";
+      if (!email || !email.includes("@")) {
+        emit("toast", { msg: "Informe um e-mail válido.", type: "warn" });
+        return;
+      }
+      try {
+        await cloudConvidarEmail(email, papel);
+        document.getElementById("cfg-eq-email").value = "";
+        emit("toast", { msg: `E-mail ${email} liberado!`, type: "ok" });
+        refreshEquipe();
+      } catch (err) {
+        emit("toast", { msg: "Erro ao liberar e-mail: " + err.message, type: "err" });
+      }
+    });
   } else if (cfgPane === "drive") {
     body.innerHTML = `
+      ${state.cloudMode ? `<div class="doc-alert warn">Na versão online (Vercel), os PDFs são baixados direto no seu navegador. A cópia automática para pasta <b>G:\\Meu Drive</b> funciona apenas no modo computador local.</div>` : ""}
       <div class="doc-card">
         <div class="doc-card-head"><span>Cópia Automática no Google Drive Desktop</span></div>
         <label class="fld">
@@ -2332,7 +2451,7 @@ function getTabelaPrecos() {
 }
 
 async function persistTabelaPrecos() {
-  if (!state.serverMode) return true;
+  if (!state.serverMode && !state.cloudMode) return true;
   try {
     const res = await salvarConfigAPI(state.config);
     if (res.ok && res.config) {
@@ -2368,7 +2487,7 @@ function matchTabelaItem(item, query) {
 export async function openTabelaPrecosModal(opts = {}) {
   const backdrop = document.getElementById("modal-tabela-precos");
   if (!backdrop) return;
-  if (state.serverMode) {
+  if (state.serverMode || state.cloudMode) {
     try {
       const res = await carregarConfigAPI();
       if (res.ok && res.config) state.config = res.config;
@@ -2621,7 +2740,7 @@ function initTabelaPrecosModal() {
 
 export function setActiveTab(tab) {
   let targetTab = (tab === "clientes" || tab === "orcamento" || tab === "contrato" || tab === "apresentacao") ? tab : "detalhamento";
-  if (state.serverMode && !state.hasProject && targetTab !== "clientes") {
+  if ((state.serverMode || state.cloudMode) && !state.hasProject && targetTab !== "clientes") {
     emit("toast", { msg: "Abra ou crie um cliente primeiro.", type: "warn" });
     targetTab = "clientes";
   }
@@ -2663,7 +2782,7 @@ export function setActiveTab(tab) {
 }
 
 export async function initDocumentos() {
-  if (state.serverMode) {
+  if (state.serverMode || (state.cloudMode && state.cloudMember)) {
     try {
       const res = await carregarConfigAPI();
       if (res.ok && res.config) state.config = res.config;

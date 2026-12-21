@@ -388,15 +388,55 @@ def _resolver_logo_path(projeto: dict[str, Any], config: dict[str, Any], project
 
 
 def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    nomes = ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf"] if bold else ["arial.ttf", "calibri.ttf", "segoeui.ttf"]
-    for fn in nomes:
-        p = os.path.join(r"C:\Windows\Fonts", fn)
+    cands = (
+        [
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\calibrib.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\calibri.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+    )
+    for p in cands:
         if os.path.isfile(p):
             try:
                 return ImageFont.truetype(p, size)
             except Exception:
                 pass
     return ImageFont.load_default()
+
+
+def _carregar_logo_bytes(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes | None:
+    try:
+        import cloud_media as cm
+        proj_logo = (projeto.get("logo") or {}).get("src")
+        if proj_logo:
+            b = cm.fetch_media_bytes(proj_logo, project_dir, app_dir)
+            if b:
+                return b
+        cfg_logo = (config.get("empresa") or {}).get("logoPadrao")
+        if cfg_logo:
+            b = cm.fetch_media_bytes(cfg_logo, project_dir, app_dir)
+            if b:
+                return b
+    except Exception:
+        pass
+    logo_path = _resolver_logo_path(projeto, config, project_dir, app_dir)
+    if logo_path:
+        try:
+            with open(logo_path, "rb") as f:
+                return f.read()
+        except Exception:
+            pass
+    return None
 
 
 def gerar_banner_cabecalho_png(
@@ -425,10 +465,11 @@ def gerar_banner_cabecalho_png(
     draw.rectangle([(0, body_h), (largura, altura)], fill=gold_bar)
 
     # Logo à esquerda
-    logo_path = _resolver_logo_path(projeto, config, project_dir, app_dir)
-    if logo_path:
+    logo_bytes = _carregar_logo_bytes(projeto, config, project_dir, app_dir)
+    logo_path = bool(logo_bytes)
+    if logo_bytes:
         try:
-            lg = Image.open(logo_path).convert("RGBA")
+            lg = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
             # Substitui fundo cinza escuro da logo (próximo ao #4D4D4D-#5A5A5A) para transparência suave
             # preservando os traços finos em dourado/vermelho/branco
             px = lg.load()

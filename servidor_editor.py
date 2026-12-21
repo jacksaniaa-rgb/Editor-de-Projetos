@@ -746,6 +746,7 @@ class EditorHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/status":
             self._send_json({
                 "ok": True,
+                "mode": "local",
                 "app": "Editor de Detalhamento",
                 "projetoAtual": str(STATE.project_path) if STATE.project_path else "",
                 "pastaProjeto": str(STATE.project_dir) if STATE.project_dir else "",

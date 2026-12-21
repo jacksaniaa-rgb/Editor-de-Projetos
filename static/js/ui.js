@@ -339,8 +339,8 @@ export function updateHeaderAndStatusBar() {
   // Status de salvamento
   const pill = document.getElementById("status-pill");
   if (pill) {
-    const prefix = state.serverMode ? "Local" : "Offline";
-    if (!state.hasProject && state.serverMode) {
+    const prefix = state.cloudMode ? "Nuvem" : (state.serverMode ? "Local" : "Offline");
+    if (!state.hasProject && (state.serverMode || state.cloudMode)) {
       pill.innerHTML = `${iconSvg("users")} Início`;
       pill.className = "status-pill saved";
     } else if (state.saving) {
