@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import mimetypes
 import os
 import re
 import sys
@@ -102,6 +103,46 @@ class handler(BaseHTTPRequestHandler):
                 "supabaseUrl": sb_url,
                 "supabaseKey": sb_key,
             })
+            return
+
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if path in ("/", "/editor_detalhamento.html"):
+            fp = Path(APP_DIR) / "editor_detalhamento.html"
+            if fp.is_file():
+                raw = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+        if path.startswith("/static/"):
+            static_root = (Path(APP_DIR) / "static").resolve()
+            rel = path[len("/static/"):].replace("/", os.sep)
+            fp = (static_root / rel).resolve()
+            if str(fp).startswith(str(static_root) + os.sep) and fp.is_file():
+                suffix = fp.suffix.lower()
+                if suffix == ".css":
+                    ctype = "text/css; charset=utf-8"
+                elif suffix == ".js":
+                    ctype = "application/javascript; charset=utf-8"
+                else:
+                    ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+                raw = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json({"ok": False, "error": f"Arquivo não encontrado: {path}"}, 404)
             return
 
         self._send_json({"ok": False, "error": f"Rota não encontrada: {path}"}, 404)

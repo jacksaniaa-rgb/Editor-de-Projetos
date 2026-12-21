@@ -3,17 +3,13 @@
   "functions": {
     "api/**/*.py": {
       "maxDuration": 60,
-      "excludeFiles": "{static/**,referencia-canva/**,_cache/**,logo_empresa.png,config.json,projetos_recentes.json,ultimo_projeto.txt}"
+      "excludeFiles": "{referencia-canva/**,_cache/**,logo_empresa.png,config.json,projetos_recentes.json,ultimo_projeto.txt}"
     }
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
+      "source": "/(.*)",
       "destination": "/api/index.py"
-    },
-    {
-      "source": "/",
-      "destination": "/editor_detalhamento.html"
     }
   ]
 }
