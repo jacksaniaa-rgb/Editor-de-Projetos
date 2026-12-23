@@ -24,7 +24,8 @@ import {
   salvarConfigAPI,
   salvarProjetoSilencioso,
   testarIaAPI,
-  resolveImgUrl
+  resolveImgUrl,
+  uploadOrInlineAsset
 } from "./api.js";
 
 // =============================================================================
@@ -2094,7 +2095,18 @@ function renderConfigBody() {
           <label class="fld"><span>Telefone</span><input type="text" id="cfg-emp-tel" value="${escapeHtml(emp.telefone || "")}"></label>
           <label class="fld"><span>Instagram (Apresentação)</span><input type="text" id="cfg-emp-insta" value="${escapeHtml(emp.instagram || "")}" placeholder="@suamarcenaria"></label>
         </div>
-        <label class="fld"><span>Arquivo Logo Padrão</span><input type="text" id="cfg-emp-logo" value="${escapeHtml(emp.logoPadrao || "")}"></label>
+        <div class="fld">
+          <span>Logo Padrão (Orçamento, Contrato e Apresentação)</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="cfg-emp-logo" value="${escapeHtml(emp.logoPadrao || "")}" placeholder="Envie uma imagem PNG/JPG ou informe o caminho..." style="flex:1;min-width:180px;">
+            <button type="button" class="btn-outline btn-sm" id="cfg-btn-upload-logo">Enviar logo...</button>
+            <input type="file" id="cfg-file-logo" accept="image/png,image/jpeg,image/webp" style="display:none">
+          </div>
+          <div id="cfg-emp-logo-prev-wrap" style="margin-top:6px;display:${emp.logoPadrao ? "flex" : "none"};align-items:center;gap:8px;">
+            <img id="cfg-emp-logo-prev" src="${emp.logoPadrao ? escapeHtml(resolveImgUrl(emp.logoPadrao)) : ""}" alt="Prévia da logo" style="max-height:46px;max-width:160px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#4d4d4d;padding:4px;">
+            <button type="button" class="btn-outline btn-sm" id="cfg-btn-clear-logo">Remover</button>
+          </div>
+        </div>
         <div class="doc-grid-2">
           <label class="fld"><span>Endereço</span><input type="text" id="cfg-emp-end" value="${escapeHtml(emp.endereco || "")}"></label>
           <label class="fld"><span>Bairro</span><input type="text" id="cfg-emp-bai" value="${escapeHtml(emp.bairro || "")}"></label>
@@ -2127,6 +2139,36 @@ function renderConfigBody() {
     bind("cfg-emp-tel", emp, "telefone");
     bind("cfg-emp-insta", emp, "instagram");
     bind("cfg-emp-logo", emp, "logoPadrao");
+    document.getElementById("cfg-btn-upload-logo")?.addEventListener("click", () => {
+      document.getElementById("cfg-file-logo")?.click();
+    });
+    document.getElementById("cfg-btn-clear-logo")?.addEventListener("click", () => {
+      emp.logoPadrao = "";
+      const inp = document.getElementById("cfg-emp-logo");
+      if (inp) inp.value = "";
+      const wrap = document.getElementById("cfg-emp-logo-prev-wrap");
+      if (wrap) wrap.style.display = "none";
+      const prev = document.getElementById("cfg-emp-logo-prev");
+      if (prev) prev.removeAttribute("src");
+    });
+    document.getElementById("cfg-file-logo")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const asset = await uploadOrInlineAsset(f);
+        emp.logoPadrao = asset.src;
+        const inp = document.getElementById("cfg-emp-logo");
+        if (inp) inp.value = asset.src;
+        const wrap = document.getElementById("cfg-emp-logo-prev-wrap");
+        const prev = document.getElementById("cfg-emp-logo-prev");
+        if (prev) prev.src = resolveImgUrl(asset.src);
+        if (wrap) wrap.style.display = "flex";
+        emit("toast", { msg: "Logo enviada! Clique em Salvar Configurações para aplicar.", type: "ok" });
+      } catch (err) {
+        emit("toast", { msg: "Erro ao enviar logo: " + (err?.message || err), type: "err" });
+      }
+    });
     bind("cfg-emp-end", emp, "endereco");
     bind("cfg-emp-bai", emp, "bairro");
     bind("cfg-emp-cid", emp, "cidade");
