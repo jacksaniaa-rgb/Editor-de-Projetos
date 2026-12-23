@@ -1065,7 +1065,7 @@ async function loadAtividadesData(force = false) {
     ativState.loaded = true;
     updateSidebarGestaoBadges();
   } catch (err) {
-    emit("toast", { msg: "Erro ao carregar atividades: " + (err?.message || err), type: "err" });
+    emit("toast", { msg: "Erro ao carregar pendências: " + (err?.message || err), type: "err" });
   } finally {
     ativState.loading = false;
   }
@@ -1095,10 +1095,10 @@ function buildAtivEditModalHtml() {
   return `
     <div class="modal-backdrop open" id="ativ-edit-modal">
       <div class="modal-box">
-        <div class="modal-title">Editar Atividade</div>
+        <div class="modal-title">Editar Pendência</div>
         <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
           <label class="fld">
-            <span>Atividade</span>
+            <span>Pendência</span>
             <input type="text" id="ativ-e-titulo" value="${escapeHtml(it.titulo || "")}">
           </label>
           <div class="doc-grid-2">
@@ -1148,7 +1148,7 @@ export async function renderAtividades(forceReload = false) {
   if (!root) return;
   if (!ativState.loaded || forceReload || !ativState.projetosCache.length) {
     if (!ativState.loaded) {
-      root.innerHTML = `<div class="doc-page-container"><div class="empty-state"><span>Carregando atividades...</span></div></div>`;
+      root.innerHTML = `<div class="doc-page-container"><div class="empty-state"><span>Carregando pendências...</span></div></div>`;
     }
     await loadAtividadesData(forceReload);
   }
@@ -1273,7 +1273,7 @@ export async function renderAtividades(forceReload = false) {
                   <thead>
                     <tr>
                       <th class="check-col"></th>
-                      <th>Atividade</th>
+                      <th>Pendência</th>
                       ${ativState.groupBy === "status" ? "<th>Cliente</th>" : ""}
                       <th class="status-col">Status</th>
                       <th class="prio-col">Prioridade</th>
@@ -1283,20 +1283,20 @@ export async function renderAtividades(forceReload = false) {
                     </tr>
                   </thead>
                   <tbody>
-                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy === "status" ? 8 : 7}" class="empty-cell">Nenhuma atividade neste grupo.</td></tr>`}
+                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy === "status" ? 8 : 7}" class="empty-cell">Nenhuma pendência neste grupo.</td></tr>`}
                   </tbody>
                 </table>
               </div>` : ""}
           </div>`;
       }).join("")
-    : `<div class="doc-card"><div class="empty-state">${iconSvg("checkSquare")}<span>Nenhuma atividade encontrada com este filtro. Use a barra acima para adicionar a primeira pendência!</span></div></div>`;
+    : `<div class="doc-card"><div class="empty-state">${iconSvg("checkSquare")}<span>Nenhuma pendência encontrada com este filtro. Use a barra acima para adicionar a primeira!</span></div></div>`;
 
   root.innerHTML = `
     <div class="doc-page-container">
       <section class="page-hero">
         <div class="hero-copy">
-          <div class="hero-eyebrow">GESTÃO DE TAREFAS • ESTILO MONDAY</div>
-          <h1 class="hero-title">Atividades e Pendências</h1>
+          <div class="hero-eyebrow">GESTÃO DE PROJETOS • PENDÊNCIAS</div>
+          <h1 class="hero-title">Pendências</h1>
           <p class="hero-sub">Acompanhe tudo o que precisa ser feito para cada cliente — clique nas pílulas coloridas para atualizar status e prioridade em 1 toque.</p>
         </div>
       </section>
@@ -1325,7 +1325,7 @@ export async function renderAtividades(forceReload = false) {
       </div>
 
       <form class="doc-card monday-quick-add" id="ativ-quick-form">
-        <input type="text" id="ativ-q-titulo" placeholder="+ Nova atividade (ex.: Confirmar puxadores, revisar corte da ilha...)" style="flex:2 1 220px;" required>
+        <input type="text" id="ativ-q-titulo" placeholder="+ Nova pendência (ex.: Confirmar puxadores, revisar corte da ilha...)" style="flex:2 1 220px;" required>
         <input type="text" id="ativ-q-cliente" list="ativ-q-cli-dl" value="${escapeHtml(ativState.quickCliente)}" placeholder="Cliente (opcional)" style="flex:1 1 150px;">
         <datalist id="ativ-q-cli-dl">${cliListHtml}</datalist>
         <select id="ativ-q-status" style="width:130px;">
@@ -1341,7 +1341,7 @@ export async function renderAtividades(forceReload = false) {
       <div class="ativ-controls-bar">
         <div class="search-wrap" style="flex:1 1 220px;max-width:340px;">
           ${iconSvg("search")}
-          <input type="text" id="ativ-search" value="${escapeHtml(ativState.search)}" placeholder="Buscar por atividade, cliente ou responsável...">
+          <input type="text" id="ativ-search" value="${escapeHtml(ativState.search)}" placeholder="Buscar por pendência, cliente ou responsável...">
         </div>
         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer;">
@@ -1393,11 +1393,11 @@ function wireAtividadesEvents(root) {
       ativState.quickCliente = "";
       ativState.quickStatus = "a_fazer";
       updateSidebarGestaoBadges();
-      emit("toast", { msg: "Atividade adicionada!", type: "ok" });
+      emit("toast", { msg: "Pendência adicionada!", type: "ok" });
       renderAtividades();
       setTimeout(() => document.getElementById("ativ-q-titulo")?.focus(), 40);
     } catch (err) {
-      emit("toast", { msg: "Erro ao criar atividade: " + err.message, type: "err" });
+      emit("toast", { msg: "Erro ao criar pendência: " + err.message, type: "err" });
     }
   });
 
@@ -1510,15 +1510,15 @@ function wireAtividadesEvents(root) {
   root.querySelectorAll(".ativ-del-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       emit("confirm", {
-        title: "Excluir atividade?",
-        msg: "Tem certeza que deseja excluir esta atividade?",
+        title: "Excluir pendência?",
+        msg: "Tem certeza que deseja excluir esta pendência?",
         okLabel: "Excluir",
         onOk: async () => {
           try {
             await excluirAtividadeAPI(btn.dataset.id);
             ativState.items = ativState.items.filter(x => x.id !== btn.dataset.id);
             updateSidebarGestaoBadges();
-            emit("toast", { msg: "Atividade excluída.", type: "ok" });
+            emit("toast", { msg: "Pendência excluída.", type: "ok" });
             renderAtividades();
           } catch (err) {
             emit("toast", { msg: "Erro ao excluir: " + err.message, type: "err" });
@@ -1535,7 +1535,7 @@ function wireAtividadesEvents(root) {
     root.querySelector("#ativ-e-save")?.addEventListener("click", async () => {
       const titulo = String(root.querySelector("#ativ-e-titulo")?.value || "").trim();
       if (!titulo) {
-        emit("toast", { msg: "Informe o título da atividade.", type: "warn" });
+        emit("toast", { msg: "Informe o título da pendência.", type: "warn" });
         return;
       }
       const cliente = String(root.querySelector("#ativ-e-cliente")?.value || "").trim();
@@ -1557,7 +1557,7 @@ function wireAtividadesEvents(root) {
         if (idx >= 0) ativState.items[idx] = saved || payload;
         ativState.editingItem = null;
         updateSidebarGestaoBadges();
-        emit("toast", { msg: "Atividade atualizada.", type: "ok" });
+        emit("toast", { msg: "Pendência atualizada.", type: "ok" });
         renderAtividades();
       } catch (err) {
         emit("toast", { msg: "Erro ao salvar: " + err.message, type: "err" });

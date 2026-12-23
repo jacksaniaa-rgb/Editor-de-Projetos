@@ -237,7 +237,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   gap: 3px;
 }
 
-.nav-item {
+.app-nav .nav-item {
   width: 100%;
   display: flex;
   align-items: center;
@@ -256,6 +256,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
 }
+.app-nav .nav-lbl {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-shell.nav-collapsed .app-nav .nav-item {
+  justify-content: center;
+}
 .app-nav .nav-item:hover {
   background: var(--nav-hover);
   color: #FFFFFF;
@@ -266,7 +276,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   color: #FFFFFF;
   font-weight: 600;
 }
-.nav-ic {
+.app-nav .nav-ic {
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
