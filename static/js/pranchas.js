@@ -36,7 +36,7 @@ export function updateCloudSyncPrintsBtn() {
   if (pending.size > 0) {
     row.style.display = "";
     btn.disabled = false;
-    btn.textContent = `Enviar prints p/ nuvem (${pending.size})`;
+    btn.textContent = `Carregar prints do PC (${pending.size})`;
   } else {
     row.style.display = "none";
   }

@@ -922,7 +922,7 @@ export async function renderApresentacao() {
             </div>
             ${state.cloudMode && countPendingCloudImagesAp() > 0 ? `
             <div style="display:flex;">
-              <button type="button" class="btn-primary btn-xs" id="ap-btn-sync-cloud-imgs" style="width:100%;justify-content:center;" title="Selecione as imagens da pasta local (Ctrl+A) para vincular automaticamente aos slides pelo nome do arquivo">Enviar fotos p/ nuvem (${countPendingCloudImagesAp()})</button>
+              <button type="button" class="btn-primary btn-xs" id="ap-btn-sync-cloud-imgs" style="width:100%;justify-content:center;" title="Selecione as imagens da pasta local (Ctrl+A) para vincular automaticamente aos slides pelo nome do arquivo">Carregar fotos do PC (${countPendingCloudImagesAp()})</button>
               <input type="file" id="file-ap-sync-cloud" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
             </div>` : ""}
             <div id="ap-folder-import-row" style="display:${state.cloudMode ? "none" : "flex"};flex-direction:column;gap:5px;">
