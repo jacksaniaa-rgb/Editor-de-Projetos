@@ -6,7 +6,7 @@ import { checkServerAndLoad, uploadOrInlineAsset, makeFitForAsset, salvarProjeto
 import { duplicarSelecionado, excluirSelecionado, copiarSelecionado, colarClipboard } from "./cotas.js";
 import { updateCarimboProp, updateCarimboStyle, updateLogoBg, aplicarObsEmLote, aplicarClienteEmTodas, aplicarEstiloCarimboEmTodas } from "./carimbo.js";
 import { buildPranchaSvgContent, renderStage, setupStageInteractions, setMode, applyZoom, adjustZoom, fitZoom, setZoom100 } from "./canvas.js";
-import { renderSidebar, selecionarTodas, syncOnlyMarkedState, irParaPrancha, duplicarPrancha, novaPrancha, excluirPrancha } from "./pranchas.js";
+import { renderSidebar, selecionarTodas, selecionarSomenteAmbiente, syncOnlyMarkedState, irParaPrancha, duplicarPrancha, novaPrancha, excluirPrancha } from "./pranchas.js";
 import {
   applyTheme, injectStaticIcons, initNavShell, initSidebarControls, initAccordions, openAccordionSection,
   initTipPopover, bindScrubLabels, updateHeaderAndStatusBar, updateCursorStatus,
@@ -89,6 +89,10 @@ function wireToolbarAndInputs() {
   // Sidebar esquerda
   document.getElementById("btn-sel-all").onclick = () => selecionarTodas(true);
   document.getElementById("btn-sel-none").onclick = () => selecionarTodas(false);
+  document.getElementById("sel-only-env")?.addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (val && val !== "__CUSTOM__") selecionarSomenteAmbiente(val);
+  });
   document.getElementById("btn-filter-marked").onclick = () => {
     state.onlyMarked = !state.onlyMarked;
     renderSidebar();

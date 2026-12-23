@@ -538,11 +538,11 @@ export async function escolherPastaAPI(initialDir = "", title = "Selecionar past
   return resp.json();
 }
 
-export async function escolherArquivoAPI(initialDir = "", title = "Selecionar arquivo", filetypes = null) {
+export async function escolherArquivoAPI(initialDir = "", title = "Selecionar arquivo", filetypes = null, multiple = false) {
   const resp = await fetch("/api/escolher-arquivo", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ initialDir, title, filetypes })
+    body: JSON.stringify({ initialDir, title, filetypes, multiple: Boolean(multiple) })
   });
   return resp.json();
 }

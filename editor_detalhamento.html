@@ -178,6 +178,11 @@
           </div>
         </div>
         <div class="sel-row">
+          <select id="sel-only-env" class="env-only-select" title="Selecionar detalhamento de apenas 1 ambiente">
+            <option value="__ALL__">Todos os ambientes (0)</option>
+          </select>
+        </div>
+        <div class="sel-row">
           <button id="btn-filter-marked" class="xs active" style="width:100%;" title="Oculta pranchas desmarcadas da lista lateral">Mostrar só marcadas</button>
         </div>
       </div>
@@ -400,17 +405,37 @@
 <div class="modal-backdrop" id="modal-importar-promob">
   <div class="modal-box modal-lg">
     <div class="modal-title">Importar Detalhamento do Promob</div>
-    <div class="modal-msg" id="ip-desc">Lê o arquivo <code>.sav</code> / <code>.promob</code> e os prints técnicos para gerar as pranchas com cotas automáticas. Sua Apresentação, Orçamento e Contrato continuam intactos.</div>
+    <div class="modal-msg" id="ip-desc">Selecione 1 arquivo <code>.sav</code>/<code>.promob</code> da casa toda ou vários arquivos separados por ambiente. Sua Apresentação, Orçamento e Contrato continuam intactos.</div>
     <div style="display:flex;flex-direction:column;gap:10px;">
+      <div id="ip-modo-wrap" class="ip-modo-box" style="display:none;">
+        <div class="ip-modo-title">Já existem pranchas neste cliente</div>
+        <label class="ip-modo-opt">
+          <input type="radio" name="ip-modo" id="ip-modo-add" value="adicionar" checked>
+          <span><b>Adicionar às pranchas atuais</b> <small id="ip-modo-count"></small></span>
+        </label>
+        <label class="ip-modo-opt">
+          <input type="radio" name="ip-modo" id="ip-modo-replace" value="substituir">
+          <span><b>Substituir todas as pranchas atuais</b> <small>(apaga as pranchas anteriores e gera do zero)</small></span>
+        </label>
+      </div>
       <div id="ip-local-fields" style="display:flex;flex-direction:column;gap:10px;">
-        <label class="fld">
-          <span>Arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
-          <select id="ip-sav-sel" style="display:none;margin-bottom:4px;"></select>
+        <div class="fld">
+          <span>Arquivos do Promob (<code>.sav</code> ou <code>.promob</code>) — 1 ou vários</span>
+          <div id="ip-sav-list-wrap" style="display:none;">
+            <div class="ip-sav-list-head">
+              <span id="ip-sav-list-title">Arquivos encontrados na pasta</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="xs" id="ip-sav-sel-all">Todos</button>
+                <button type="button" class="xs" id="ip-sav-sel-none">Limpar</button>
+              </div>
+            </div>
+            <div id="ip-sav-list" class="ip-sav-list"></div>
+          </div>
           <div style="display:flex;gap:6px;">
-            <input type="text" id="ip-sav-path" placeholder="Deixe vazio para localizar automaticamente ou selecione o arquivo..." style="flex:1;">
+            <input type="text" id="ip-sav-path" placeholder="Deixe vazio para localizar automaticamente ou selecione 1 ou vários arquivos..." style="flex:1;">
             <button type="button" class="btn-outline btn-sm" id="ip-btn-sav-browse">Procurar...</button>
           </div>
-        </label>
+        </div>
         <label class="fld">
           <span>Pasta dos prints técnicos</span>
           <select id="ip-prints-sel" style="display:none;margin-bottom:4px;"></select>
@@ -422,15 +447,25 @@
       </div>
       <div id="ip-cloud-fields" style="display:none;flex-direction:column;gap:10px;">
         <label class="fld">
-          <span>Enviar arquivo do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
-          <input type="file" id="ip-sav-file" accept=".sav,.promob">
+          <span>Enviar arquivo(s) do Promob (<code>.sav</code> ou <code>.promob</code>)</span>
+          <input type="file" id="ip-sav-file" accept=".sav,.promob" multiple>
+          <div id="ip-sav-file-info" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Você pode selecionar 1 arquivo da casa inteira ou vários arquivos separados por ambiente (ex.: Cozinha.promob, Suíte.promob).</div>
         </label>
         <label class="fld">
           <span>Enviar prints técnicos (opcional, selecione várias imagens)</span>
           <input type="file" id="ip-prints-files" accept="image/png,image/jpeg,image/webp" multiple>
         </label>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;margin-top:2px;">
+      <label class="fld">
+        <span>Importar apenas 1 ambiente / Nome do ambiente (opcional)</span>
+        <input type="text" id="ip-ambiente-filtro" list="ip-ambientes-datalist" placeholder="Deixe vazio para todos os ambientes (ou digite ex.: Cozinha, Suíte 1)">
+        <datalist id="ip-ambientes-datalist"></datalist>
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+        <input type="checkbox" id="ip-filtrar-prints" checked>
+        <span>Filtrar prints automaticamente pelo(s) ambiente(s) selecionado(s)</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
         <input type="checkbox" id="ip-usar-orc" checked>
         <span>Puxar textos de acabamento (OBS do carimbo) do Orçamento / Contrato deste cliente</span>
       </label>

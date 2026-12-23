@@ -288,22 +288,54 @@ class handler(BaseHTTPRequestHandler):
             if path == "/api/importar-promob-upload":
                 import gerar_projeto as gp
 
-                sav_name = str(body.get("savName") or "projeto.sav")
-                sav_b64 = str(body.get("savBase64") or "")
+                sav_files_in = body.get("savFiles")
+                sav_items: list[tuple[str, str]] = []
+                if isinstance(sav_files_in, list) and sav_files_in:
+                    for idx, it in enumerate(sav_files_in, start=1):
+                        if not isinstance(it, dict):
+                            continue
+                        nm = str(it.get("name") or it.get("savName") or f"projeto_{idx}.sav")
+                        b64 = str(it.get("base64") or it.get("savBase64") or "")
+                        if b64:
+                            sav_items.append((nm, b64))
+                else:
+                    sav_name = str(body.get("savName") or "projeto.sav")
+                    sav_b64 = str(body.get("savBase64") or "")
+                    if sav_b64:
+                        sav_items.append((sav_name, sav_b64))
+
                 prints_meta = body.get("prints") or []
                 cliente = str(body.get("cliente") or "").strip()
                 orc_itens = body.get("orcamentoItens")
-                if not sav_b64:
-                    self._send_json({"ok": False, "error": "Envie o arquivo .sav ou .promob."}, 400)
+                ambiente_filtro = str(body.get("ambienteFiltro") or "").strip() or None
+                apenas_prints = bool(body.get("apenasPrintsDosAmbientes", False))
+
+                if not sav_items:
+                    self._send_json({"ok": False, "error": "Envie pelo menos um arquivo .sav ou .promob."}, 400)
                     return
-                if "," in sav_b64:
-                    sav_b64 = sav_b64.split(",", 1)[1]
-                sav_bytes = base64.b64decode(sav_b64)
 
                 with tempfile.TemporaryDirectory(prefix="promob_cloud_") as tmpdir:
                     tmp_path = Path(tmpdir)
-                    sav_file = tmp_path / _safe_filename(sav_name, "projeto.sav")
-                    sav_file.write_bytes(sav_bytes)
+                    savs_dir = tmp_path / "savs"
+                    savs_dir.mkdir(exist_ok=True)
+                    sav_paths: list[str] = []
+                    used_names: set[str] = set()
+                    for idx, (nm, b64) in enumerate(sav_items, start=1):
+                        if "," in b64:
+                            b64 = b64.split(",", 1)[1]
+                        safe_nm = _safe_filename(nm, f"projeto_{idx}.sav")
+                        stem = Path(safe_nm).stem
+                        ext = Path(safe_nm).suffix or ".sav"
+                        cand_nm = safe_nm
+                        n_dup = 2
+                        while cand_nm.lower() in used_names:
+                            cand_nm = f"{stem}_{n_dup}{ext}"
+                            n_dup += 1
+                        used_names.add(cand_nm.lower())
+                        sav_file = savs_dir / cand_nm
+                        sav_file.write_bytes(base64.b64decode(b64))
+                        sav_paths.append(str(sav_file))
+
                     prints_dir = tmp_path / "prints"
                     prints_dir.mkdir(exist_ok=True)
                     src_by_name: dict[str, str] = {}
@@ -315,25 +347,28 @@ class handler(BaseHTTPRequestHandler):
                             (prints_dir / pname).write_bytes(raw_img)
                             src_by_name[pname.lower()] = psrc
 
-                    gerado = gp.gerar_projeto(
+                    gerado, resumo = gp.gerar_projeto(
                         pasta_cliente=tmp_path,
-                        sav_arg=str(sav_file),
-                        prints_dir_arg=str(prints_dir) if prints_meta else None,
+                        sav_arg=sav_paths,
+                        prints_arg=str(prints_dir) if prints_meta else None,
                         orcamento_itens=orc_itens,
                         cliente_override=cliente or None,
                         salvar_em_disco=False,
                         retornar_projeto=True,
+                        ambiente_filtro=ambiente_filtro,
+                        apenas_prints_dos_ambientes=apenas_prints,
                     )
                     pranchas = gerado.get("pranchas") or []
                     for pr in pranchas:
                         fundo = pr.get("fundo") or {}
                         fn_cand = Path(str(fundo.get("nome") or fundo.get("src") or "")).name.lower()
-                        if fn_cand in src_by_name:
+                        if fn_cand and fn_cand in src_by_name:
                             fundo["src"] = src_by_name[fn_cand]
                     self._send_json({
                         "ok": True,
                         "pranchas": pranchas,
                         "cliente": gerado.get("cliente") or cliente,
+                        "resumo": resumo,
                     })
                 return
 

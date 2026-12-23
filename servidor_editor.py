@@ -253,7 +253,7 @@ def resolve_request_project_dir(qs: dict, body: dict | None = None) -> Path | No
         return STATE.project_dir
 
 
-def _escolher_dialogo_tk(kind: str, initial_dir: str = "", title: str = "", filetypes=None) -> str:
+def _escolher_dialogo_tk(kind: str, initial_dir: str = "", title: str = "", filetypes=None):
     payload = json.dumps({
         "kind": kind,
         "initialdir": initial_dir if initial_dir and os.path.isdir(initial_dir) else "",
@@ -269,14 +269,26 @@ def _escolher_dialogo_tk(kind: str, initial_dir: str = "", title: str = "", file
         "root.attributes('-topmost', True)\n"
         "if cfg['kind'] == 'dir':\n"
         "    res = filedialog.askdirectory(title=cfg['title'], initialdir=cfg['initialdir'] or None)\n"
+        "    print(res or '')\n"
+        "elif cfg['kind'] == 'files':\n"
+        "    ft = [tuple(x) for x in cfg['filetypes']]\n"
+        "    res = filedialog.askopenfilenames(title=cfg['title'], initialdir=cfg['initialdir'] or None, filetypes=ft)\n"
+        "    print(json.dumps(list(res)) if res else '[]')\n"
         "else:\n"
         "    ft = [tuple(x) for x in cfg['filetypes']]\n"
         "    res = filedialog.askopenfilename(title=cfg['title'], initialdir=cfg['initialdir'] or None, filetypes=ft)\n"
+        "    print(res or '')\n"
         "root.destroy()\n"
-        "print(res or '')\n"
     )
     proc = subprocess.run([sys.executable, "-c", script, payload], capture_output=True, text=True, timeout=120)
-    return (proc.stdout or "").strip()
+    out = (proc.stdout or "").strip()
+    if kind == "files":
+        try:
+            vals = json.loads(out) if out else []
+            return [str(v) for v in vals if v]
+        except Exception:
+            return []
+    return out
 
 
 def mm(val: float) -> float:
@@ -1153,8 +1165,12 @@ class EditorHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body() if int(self.headers.get("Content-Length", 0)) > 0 else {}
                 ft = body.get("filetypes") or [["Arquivos Promob", "*.sav *.promob"], ["Todos os arquivos", "*.*"]]
-                sel = _escolher_dialogo_tk("file", str(body.get("initialDir") or ""), str(body.get("title") or "Selecionar arquivo"), ft)
-                self._send_json({"ok": True, "path": sel, "cancelled": not bool(sel)})
+                if body.get("multiple"):
+                    sels = _escolher_dialogo_tk("files", str(body.get("initialDir") or ""), str(body.get("title") or "Selecionar arquivos"), ft)
+                    self._send_json({"ok": True, "paths": sels, "path": sels[0] if sels else "", "cancelled": not bool(sels)})
+                else:
+                    sel = _escolher_dialogo_tk("file", str(body.get("initialDir") or ""), str(body.get("title") or "Selecionar arquivo"), ft)
+                    self._send_json({"ok": True, "path": sel, "paths": [sel] if sel else [], "cancelled": not bool(sel)})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
             return
@@ -1178,9 +1194,28 @@ class EditorHandler(BaseHTTPRequestHandler):
                 if not proj_atual and target_json.exists():
                     proj_atual = json.loads(target_json.read_text(encoding="utf-8"))
 
-                sav_path = str(body.get("savPath") or "").strip() or None
+                sav_paths_raw = body.get("savPaths")
+                sav_arg = None
+                if isinstance(sav_paths_raw, list):
+                    sav_clean = [str(p).strip() for p in sav_paths_raw if str(p or "").strip()]
+                    if sav_clean:
+                        sav_arg = sav_clean
+                if sav_arg is None:
+                    sav_single = str(body.get("savPath") or "").strip()
+                    if sav_single:
+                        parts = [p.strip() for p in sav_single.split(";") if p.strip()]
+                        sav_arg = parts if len(parts) > 1 else parts[0]
+
                 prints_dir = str(body.get("printsDir") or "").strip() or None
                 usar_obs_orc = body.get("usarObsOrcamento", True) is not False
+                pranchas_existentes = list(proj_atual.get("pranchas") or []) if isinstance(proj_atual, dict) else []
+                modo_imp = str(body.get("modoImportacao") or "").strip().lower()
+                if modo_imp not in ("adicionar", "substituir"):
+                    modo_imp = "adicionar" if pranchas_existentes else "substituir"
+
+                ambiente_filtro = str(body.get("ambienteFiltro") or "").strip() or None
+                has_explicit_sav = bool(sav_arg)
+                apenas_prints = bool(body.get("apenasPrintsDosAmbientes", bool(ambiente_filtro or has_explicit_sav)))
 
                 orc = proj_atual.get("orcamento") or {}
                 orc_itens = list(orc.get("itens") or []) if usar_obs_orc else None
@@ -1188,12 +1223,14 @@ class EditorHandler(BaseHTTPRequestHandler):
 
                 novo_det, resumo = gp.gerar_projeto(
                     pasta_cliente,
-                    sav_arg=sav_path,
+                    sav_arg=sav_arg,
                     prints_arg=prints_dir,
                     orcamento_itens=orc_itens,
                     cliente_override=cliente_nome,
                     salvar_em_disco=False,
                     retornar_projeto=True,
+                    ambiente_filtro=ambiente_filtro,
+                    apenas_prints_dos_ambientes=apenas_prints,
                 )
 
                 # Mescla APENAS detalhamento (pranchas e fontes), preservando Apresentação, Orçamento e Contrato
@@ -1209,8 +1246,38 @@ class EditorHandler(BaseHTTPRequestHandler):
                     merged["logo"] = novo_det["logo"]
                 elif "logo" not in merged:
                     merged["logo"] = novo_det.get("logo", {"src": "logo_empresa.png", "bgColor": "#545454"})
-                merged["fontes"] = novo_det.get("fontes", {})
-                merged["pranchas"] = novo_det.get("pranchas", [])
+
+                novas_pranchas = list(novo_det.get("pranchas") or [])
+                novas_fontes = dict(novo_det.get("fontes") or {})
+                if modo_imp == "adicionar" and pranchas_existentes:
+                    existing_ids = {str(p.get("id") or "") for p in pranchas_existentes}
+                    for np_item in novas_pranchas:
+                        pid = str(np_item.get("id") or "")
+                        if not pid or pid in existing_ids:
+                            pid = f"prancha_{uuid.uuid4().hex[:8]}"
+                            np_item["id"] = pid
+                        existing_ids.add(pid)
+                    merged["pranchas"] = pranchas_existentes + novas_pranchas
+
+                    fontes_ant = dict(proj_atual.get("fontes") or {}) if isinstance(proj_atual, dict) else {}
+                    savs_ant = list(fontes_ant.get("savs") or ([fontes_ant["sav"]] if fontes_ant.get("sav") else []))
+                    savs_nov = list(novas_fontes.get("savs") or ([novas_fontes["sav"]] if novas_fontes.get("sav") else []))
+                    savs_merged = []
+                    seen_s = set()
+                    for sp in savs_ant + savs_nov:
+                        if sp and str(sp).lower() not in seen_s:
+                            seen_s.add(str(sp).lower())
+                            savs_merged.append(sp)
+                    fontes_ant.update(novas_fontes)
+                    fontes_ant["savs"] = savs_merged
+                    merged["fontes"] = fontes_ant
+                else:
+                    merged["fontes"] = novas_fontes
+                    merged["pranchas"] = novas_pranchas
+
+                resumo["modoImportacao"] = modo_imp
+                resumo["pranchasAntes"] = len(pranchas_existentes)
+                resumo["pranchasNovas"] = len(novas_pranchas)
 
                 target_json.parent.mkdir(parents=True, exist_ok=True)
                 if target_json.exists():

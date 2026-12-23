@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -101,6 +102,118 @@ def norm_text(s: str) -> str:
     return s
 
 
+def _compact_slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", strip_accents(s).lower())
+
+
+def _clean_print_stem(filename: str) -> str:
+    stem = Path(str(filename or "")).stem.strip()
+    prev = None
+    while stem and stem != prev:
+        prev = stem
+        # Remove sufixos de numeração de vista: "(1)", "-01", "_02", sem remover o "1" de "Suite 1"
+        stem = re.sub(r"(?:\s*\(\d+\)|\s*[\-_]\s*\d+)$", "", stem).strip()
+    return stem
+
+
+def _clean_sav_stem_label(sav_path: Path | None) -> str:
+    if sav_path is None:
+        return ""
+    stem = sav_path.stem.strip()
+    if not stem or re.fullmatch(r"[0-9a-f]{16,}", stem.lower()):
+        return ""
+    cleaned = re.sub(r"^\d+[\s\-_]+", "", stem).strip()
+    cleaned = re.sub(r"(?i)[\s\-_]+(?:v\d+|final|atualizado|backup)$", "", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned
+
+
+_GENERIC_PRINT_WORDS = {
+    "print", "foto", "imagem", "img", "vista", "perspectiva",
+    "whatsapp", "image", "captura", "screenshot", "render",
+    "detalhe", "ambiente", "planta", "baixa", "interna", "interno",
+    "fechada", "aberta", "frente", "frontal", "lateral", "corte",
+}
+
+
+def _is_generic_print_name(filename: str) -> bool:
+    stem = _clean_print_stem(filename)
+    n = norm_text(stem)
+    if not n or re.fullmatch(r"[\d\s]+", n):
+        return True
+    tokens = [t for t in n.split() if not t.isdigit()]
+    if not tokens:
+        return True
+    return all(t in _GENERIC_PRINT_WORDS for t in tokens)
+
+
+def _match_key_in_candidates(
+    target_raw: str,
+    candidates: list[str],
+    room_labels: dict[str, str] | None = None,
+) -> str | None:
+    if not target_raw or not candidates:
+        return None
+    cand_set = set(candidates)
+    ckey = canonical_room_key(target_raw)
+    if ckey in cand_set:
+        return ckey
+
+    t_slug = _compact_slug(target_raw)
+    if not t_slug:
+        return None
+
+    labels = room_labels or {}
+    # 1) Igualdade exata de slug compacto
+    for c in candidates:
+        if t_slug == _compact_slug(c) or t_slug == _compact_slug(labels.get(c, "")):
+            return c
+
+    # 2) Melhor substring por slug compacto (prioriza candidato contido no alvo: ex. "sala" em "salapisoinferior")
+    best_key = None
+    best_score = 0
+    for c in candidates:
+        for raw_c in (c, labels.get(c, "")):
+            c_slug = _compact_slug(raw_c)
+            if len(c_slug) < 4 or len(t_slug) < 4:
+                continue
+            if c_slug in t_slug:
+                score = len(c_slug) * 2
+                if score > best_score:
+                    best_score = score
+                    best_key = c
+    return best_key
+
+
+_PRETTY_ROOM_NAMES = {
+    "planta_geral": "Apartamento (Planta Geral)",
+    "sala": "Sala",
+    "sala_buffet": "Sala / Buffet",
+    "gourmet": "Gourmet",
+    "cozinha": "Cozinha",
+    "lavanderia": "Lavanderia",
+    "lavabo": "Lavabo",
+    "rouparia": "Circulação / Rouparia",
+    "suite_1": "Suíte 1",
+    "wc_suite_1": "WC Suíte 1",
+    "suite_2": "Suíte 2",
+    "wc_suite_2": "WC Suíte 2",
+    "suite_casal": "Suíte Casal",
+    "closet": "Closet (Suíte Casal)",
+    "wc_suite_casal": "WC Suíte Casal",
+    "wc_social": "WC Social",
+}
+
+
+def _format_room_label(key: str, raw_fallback: str = "") -> str:
+    if key in _PRETTY_ROOM_NAMES:
+        return _PRETTY_ROOM_NAMES[key]
+    raw = re.sub(r"^\d+[\s\-_]*", "", str(raw_fallback or "")).strip()
+    if raw:
+        return raw.title() if raw.islower() else raw
+    return pretty_room_name(key, raw_fallback)
+
+
 def natural_key(s: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(s))]
 
@@ -141,26 +254,8 @@ def canonical_room_key(raw_name: str) -> str:
 
 
 def pretty_room_name(key: str, raw_fallback: str = "") -> str:
-    names = {
-        "planta_geral": "Apartamento (Planta Geral)",
-        "sala": "Sala",
-        "sala_buffet": "Sala / Buffet",
-        "gourmet": "Gourmet",
-        "cozinha": "Cozinha",
-        "lavanderia": "Lavanderia",
-        "lavabo": "Lavabo",
-        "rouparia": "Circulação / Rouparia",
-        "suite_1": "Suíte 1",
-        "wc_suite_1": "WC Suíte 1",
-        "suite_2": "Suíte 2",
-        "wc_suite_2": "WC Suíte 2",
-        "suite_casal": "Suíte Casal",
-        "closet": "Closet (Suíte Casal)",
-        "wc_suite_casal": "WC Suíte Casal",
-        "wc_social": "WC Social",
-    }
-    if key in names:
-        return names[key]
+    if key in _PRETTY_ROOM_NAMES:
+        return _PRETTY_ROOM_NAMES[key]
     cleaned = re.sub(r"^\d+[\s\-_]*", "", raw_fallback or key).strip()
     return cleaned.title() if cleaned else "Ambiente"
 
@@ -539,118 +634,7 @@ def extract_subdetails(el) -> dict:
     }
 
 
-def extrair_promob_sav(sav_path: Path | None, entry_name: str | None) -> dict:
-    if not sav_path or not entry_name:
-        return {"modulos": [], "por_chave": {}, "areas_ordem": []}
-
-    with zipfile.ZipFile(sav_path, "r") as z:
-        amb = z.read(entry_name).decode("utf-8", errors="replace")
-    root = ET.fromstring(amb)
-    info = root.find("INFORMACOES")
-    if info is None:
-        return {"modulos": [], "por_chave": {}, "areas_ordem": []}
-
-    raw_modules = []
-    areas_pts = defaultdict(list)
-
-    def walk(node, area=""):
-        col = node.find("INFORMACOESCOLECAO")
-        if col is None:
-            return
-        for item in col:
-            if item.attrib.get("VISIBLE", "Y") == "N":
-                continue
-            own_area = get_xml_area(item)
-            cur_area = own_area if (own_area and norm_text(own_area) != "sem area") else area
-            itype = item.attrib.get("TYPE", "")
-            layer = get_xml_layer(item)
-            iid = item.attrib.get("ID", "")
-
-            if itype in ("MODULO", "WARDROBE"):
-                if norm_text(layer) in IGNORE_LAYERS or iid.lower().startswith(IGNORE_ID_PREFIXES):
-                    continue
-                px, py, pz = get_xml_pos(item)
-                w, h, d = get_xml_dim(item)
-                if max(w, h, d) <= 1.0:
-                    continue
-                area_clean = cur_area if (cur_area and norm_text(cur_area) != "sem area") else "Sem área"
-                if area_clean != "Sem área":
-                    areas_pts[area_clean].append((px, py))
-                raw_modules.append({
-                    "area_promob": area_clean,
-                    "tipo": itype,
-                    "layer": layer,
-                    "id_modulo": iid,
-                    "descricao": get_xml_desc(item),
-                    "w": round(w, 1),
-                    "h": round(h, 1),
-                    "d": round(d, 1),
-                    "x": round(px, 1),
-                    "y": round(py, 1),
-                    "z": round(pz, 1),
-                    "acabamentos": get_xml_finishes(item),
-                    "sub": extract_subdetails(item),
-                })
-            else:
-                walk(item, cur_area)
-
-    walk(info)
-
-    # Atribui "Sem área" ao centróide mais próximo (genérico para qualquer projeto!)
-    centroids = {}
-    for a_name, pts in areas_pts.items():
-        if pts:
-            cx = sum(p[0] for p in pts) / len(pts)
-            cy = sum(p[1] for p in pts) / len(pts)
-            centroids[a_name] = (cx, cy)
-
-    for m in raw_modules:
-        if m["area_promob"] == "Sem área" and centroids:
-            best_area, best_dist = "Sem área", 1e12
-            for a_name, (cx, cy) in centroids.items():
-                dist = math.hypot(m["x"] - cx, m["y"] - cy)
-                if dist < best_dist:
-                    best_dist = dist
-                    best_area = a_name
-            if best_dist <= 3500.0:
-                m["area_promob"] = best_area
-
-        key = canonical_room_key(m["area_promob"])
-        m["room_key"] = key
-        m["ambiente"] = pretty_room_name(key, m["area_promob"])
-        # Para chapas/molduras horizontais rotacionadas (h=15/18, d=largura placa)
-        dims_sorted = sorted([m["w"], m["h"], m["d"]])
-        if m["h"] <= 45.0 and m["d"] >= 200.0 and m["w"] >= 1000.0 and (
-            "mol_h" in m["id_modulo"].lower() or "mol_v" in m["id_modulo"].lower() or m["d"] >= 240.0
-        ):
-            m["painel_w"] = m["d"]
-            m["painel_h"] = m["w"]
-            m["painel_esp"] = m["h"]
-            m["is_flat_panel"] = True
-        elif dims_sorted[0] <= 45.0 and dims_sorted[1] >= 200.0 and dims_sorted[2] >= 1200.0:
-            m["painel_w"] = m["w"] if m["d"] <= 45.0 else m["d"]
-            m["painel_h"] = m["h"] if m["d"] <= 45.0 else m["w"]
-            m["painel_esp"] = dims_sorted[0]
-            m["is_flat_panel"] = True
-        else:
-            m["painel_w"] = m["w"]
-            m["painel_h"] = m["h"]
-            m["painel_esp"] = m["d"]
-            m["is_flat_panel"] = False
-
-        m["w_txt"] = fmt_medida(m["painel_w"] if m["is_flat_panel"] else m["w"])
-        m["h_txt"] = fmt_medida(m["painel_h"] if m["is_flat_panel"] else m["h"])
-        m["d_txt"] = fmt_medida(m["d"])
-
-    por_chave = defaultdict(list)
-    areas_ordem = []
-    for m in raw_modules:
-        k = m["room_key"]
-        if k not in por_chave:
-            areas_ordem.append(k)
-        por_chave[k].append(m)
-
-    # Análise estrutural por ambiente (painéis, móveis, espessuras, rodapé)
+def _computar_resumo_por_chave(por_chave: dict) -> dict:
     resumo_por_chave = {}
     for k, mods in por_chave.items():
         paineis = []
@@ -708,13 +692,182 @@ def extrair_promob_sav(sav_path: Path | None, entry_name: str | None) -> dict:
             "tem_painel_complexo": len(paineis) >= 2 or any((p["painel_w"] if p["is_flat_panel"] else p["w"]) >= 1500 for p in paineis),
             "tem_movel_complexo": len(moveis) >= 3,
         }
+    return resumo_por_chave
+
+
+def extrair_promob_sav(sav_path: Path | None, entry_name: str | None, default_ambiente: str | None = None) -> dict:
+    if not sav_path or not entry_name:
+        return {"modulos": [], "por_chave": {}, "resumo": {}, "areas_ordem": [], "room_labels": {}}
+
+    with zipfile.ZipFile(sav_path, "r") as z:
+        amb = z.read(entry_name).decode("utf-8", errors="replace")
+    root = ET.fromstring(amb)
+    info = root.find("INFORMACOES")
+    if info is None:
+        return {"modulos": [], "por_chave": {}, "resumo": {}, "areas_ordem": [], "room_labels": {}}
+
+    raw_modules = []
+    areas_pts = defaultdict(list)
+
+    def walk(node, area=""):
+        col = node.find("INFORMACOESCOLECAO")
+        if col is None:
+            return
+        for item in col:
+            if item.attrib.get("VISIBLE", "Y") == "N":
+                continue
+            own_area = get_xml_area(item)
+            cur_area = own_area if (own_area and norm_text(own_area) != "sem area") else area
+            itype = item.attrib.get("TYPE", "")
+            layer = get_xml_layer(item)
+            iid = item.attrib.get("ID", "")
+
+            if itype in ("MODULO", "WARDROBE"):
+                if norm_text(layer) in IGNORE_LAYERS or iid.lower().startswith(IGNORE_ID_PREFIXES):
+                    continue
+                px, py, pz = get_xml_pos(item)
+                w, h, d = get_xml_dim(item)
+                if max(w, h, d) <= 1.0:
+                    continue
+                area_clean = cur_area if (cur_area and norm_text(cur_area) != "sem area") else "Sem área"
+                if area_clean != "Sem área":
+                    areas_pts[area_clean].append((px, py))
+                raw_modules.append({
+                    "area_promob": area_clean,
+                    "tipo": itype,
+                    "layer": layer,
+                    "id_modulo": iid,
+                    "descricao": get_xml_desc(item),
+                    "w": round(w, 1),
+                    "h": round(h, 1),
+                    "d": round(d, 1),
+                    "x": round(px, 1),
+                    "y": round(py, 1),
+                    "z": round(pz, 1),
+                    "acabamentos": get_xml_finishes(item),
+                    "sub": extract_subdetails(item),
+                })
+            else:
+                walk(item, cur_area)
+
+    walk(info)
+
+    # Atribui "Sem área" ao centróide mais próximo (genérico para qualquer projeto!)
+    centroids = {}
+    for a_name, pts in areas_pts.items():
+        if pts:
+            cx = sum(p[0] for p in pts) / len(pts)
+            cy = sum(p[1] for p in pts) / len(pts)
+            centroids[a_name] = (cx, cy)
+
+    fallback_label = (default_ambiente or "").strip() or _clean_sav_stem_label(sav_path) or "Ambiente"
+    room_labels: dict[str, str] = {}
+
+    for m in raw_modules:
+        if m["area_promob"] == "Sem área":
+            if centroids:
+                best_area, best_dist = "Sem área", 1e12
+                for a_name, (cx, cy) in centroids.items():
+                    dist = math.hypot(m["x"] - cx, m["y"] - cy)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_area = a_name
+                if best_dist <= 3500.0:
+                    m["area_promob"] = best_area
+                else:
+                    m["area_promob"] = fallback_label
+            else:
+                m["area_promob"] = fallback_label
+
+        key = canonical_room_key(m["area_promob"])
+        m["room_key"] = key
+        label = _format_room_label(key, m["area_promob"])
+        m["ambiente"] = label
+        if key not in room_labels:
+            room_labels[key] = label
+        # Para chapas/molduras horizontais rotacionadas (h=15/18, d=largura placa)
+        dims_sorted = sorted([m["w"], m["h"], m["d"]])
+        if m["h"] <= 45.0 and m["d"] >= 200.0 and m["w"] >= 1000.0 and (
+            "mol_h" in m["id_modulo"].lower() or "mol_v" in m["id_modulo"].lower() or m["d"] >= 240.0
+        ):
+            m["painel_w"] = m["d"]
+            m["painel_h"] = m["w"]
+            m["painel_esp"] = m["h"]
+            m["is_flat_panel"] = True
+        elif dims_sorted[0] <= 45.0 and dims_sorted[1] >= 200.0 and dims_sorted[2] >= 1200.0:
+            m["painel_w"] = m["w"] if m["d"] <= 45.0 else m["d"]
+            m["painel_h"] = m["h"] if m["d"] <= 45.0 else m["w"]
+            m["painel_esp"] = dims_sorted[0]
+            m["is_flat_panel"] = True
+        else:
+            m["painel_w"] = m["w"]
+            m["painel_h"] = m["h"]
+            m["painel_esp"] = m["d"]
+            m["is_flat_panel"] = False
+
+        m["w_txt"] = fmt_medida(m["painel_w"] if m["is_flat_panel"] else m["w"])
+        m["h_txt"] = fmt_medida(m["painel_h"] if m["is_flat_panel"] else m["h"])
+        m["d_txt"] = fmt_medida(m["d"])
+
+    por_chave = defaultdict(list)
+    areas_ordem = []
+    for m in raw_modules:
+        k = m["room_key"]
+        if k not in por_chave:
+            areas_ordem.append(k)
+        por_chave[k].append(m)
+
+    resumo_por_chave = _computar_resumo_por_chave(por_chave)
 
     return {
         "modulos": raw_modules,
         "por_chave": dict(por_chave),
         "resumo": resumo_por_chave,
         "areas_ordem": areas_ordem,
+        "room_labels": room_labels,
     }
+
+
+def extrair_multiplos_sav(
+    sav_entries: list[tuple[Path, str]],
+    default_ambiente: str | None = None,
+) -> tuple[dict, list[str]]:
+    avisos: list[str] = []
+    if not sav_entries:
+        return {"modulos": [], "por_chave": {}, "resumo": {}, "areas_ordem": [], "room_labels": {}}, avisos
+
+    all_modulos = []
+    por_chave = defaultdict(list)
+    areas_ordem = []
+    room_labels: dict[str, str] = {}
+
+    use_default = default_ambiente if len(sav_entries) == 1 else None
+    for p, entry in sav_entries:
+        try:
+            info = extrair_promob_sav(p, entry, default_ambiente=use_default)
+        except Exception as exc:
+            avisos.append(f'Não foi possível ler "{p.name}": {exc}')
+            continue
+        if not info["modulos"]:
+            avisos.append(f'"{p.name}" não contém módulos de marcenaria/MDF.')
+            continue
+        all_modulos.extend(info["modulos"])
+        for k in info["areas_ordem"]:
+            if k not in por_chave:
+                areas_ordem.append(k)
+            por_chave[k].extend(info["por_chave"][k])
+        for k, lbl in info.get("room_labels", {}).items():
+            if k not in room_labels or (lbl and room_labels[k].lower() == "ambiente"):
+                room_labels[k] = lbl
+
+    merged = {
+        "modulos": all_modulos,
+        "por_chave": dict(por_chave),
+        "resumo": _computar_resumo_por_chave(por_chave),
+        "areas_ordem": areas_ordem,
+        "room_labels": room_labels,
+    }
+    return merged, avisos
 
 
 # ---------------------------------------------------------------------------
@@ -912,7 +1065,12 @@ def norm_to_mm(nx: float, ny: float, fit: dict) -> tuple[float, float]:
 # 4. CLASSIFICAÇÃO DE PRINTS & GERAÇÃO INTELIGENTE DE COTAS E PRANCHAS
 # ---------------------------------------------------------------------------
 
-def infer_print_room(filename: str, fallback_keys: list[str]) -> tuple[str, bool, str]:
+def infer_print_room(
+    filename: str,
+    fallback_keys: list[str],
+    room_labels: dict[str, str] | None = None,
+    ambiente_override: str | None = None,
+) -> tuple[str, bool, str]:
     """
     Retorna (room_key, is_floor_plan, tipo_vista).
     """
@@ -923,10 +1081,17 @@ def infer_print_room(filename: str, fallback_keys: list[str]) -> tuple[str, bool
     if is_first_plan and "sala" in low:
         return "planta_geral", True, "planta_geral"
 
-    # Detecção específica para subambientes dentro da pasta do print (heurística genérica)
-    key = canonical_room_key(filename)
-    if key == "ambiente" and fallback_keys:
-        key = fallback_keys[0]
+    clean_stem = _clean_print_stem(filename)
+    if ambiente_override:
+        key = _match_key_in_candidates(ambiente_override, fallback_keys, room_labels) or canonical_room_key(ambiente_override)
+    else:
+        matched = _match_key_in_candidates(clean_stem, fallback_keys, room_labels)
+        if matched:
+            key = matched
+        else:
+            key = canonical_room_key(clean_stem)
+        if (key == "ambiente" or _is_generic_print_name(filename)) and fallback_keys:
+            key = fallback_keys[0]
 
     if is_room_plan:
         return key, True, "planta_ambiente"
@@ -937,6 +1102,33 @@ def infer_print_room(filename: str, fallback_keys: list[str]) -> tuple[str, bool
     if re.search(r"\(1\)|-01\.", low):
         return key, False, "perspectiva"
     return key, False, "vista_fechada"
+
+
+def _print_matches_allowed_rooms(
+    filename: str,
+    allowed_keys: set[str],
+    all_keys: list[str],
+    room_labels: dict[str, str] | None = None,
+) -> tuple[bool, bool]:
+    """Retorna (matched_allowed, matched_other_known_room)."""
+    if _is_generic_print_name(filename):
+        return True, False
+    rk, _, tv = infer_print_room(filename, [], room_labels=room_labels, ambiente_override=None)
+    if tv == "planta_geral":
+        return "planta_geral" in allowed_keys, "planta_geral" not in allowed_keys
+    clean_stem = _clean_print_stem(filename)
+    matched_allowed = _match_key_in_candidates(clean_stem, list(allowed_keys), room_labels)
+    if matched_allowed:
+        return True, False
+    if rk in allowed_keys:
+        return True, False
+    # Verifica se parece com outro ambiente conhecido (ex.: "Lavanderia-01.png" quando filtro é "Cozinha")
+    known_other = [k for k, _ in CANONICAL_ALIASES] + [k for k in all_keys if k not in allowed_keys]
+    if _match_key_in_candidates(clean_stem, known_other, room_labels):
+        return False, True
+    if rk != "ambiente" and any(k == rk for k, _ in CANONICAL_ALIASES):
+        return False, True
+    return False, False
 
 
 def est_label_box(x1: float, y1: float, x2: float, y2: float, texto: str, font_mm: float = 3.5) -> tuple[float, float, float, float]:
@@ -1069,6 +1261,7 @@ def build_cotas_from_geom(
     fit: dict,
     obs_text: str,
     prancha_idx: int,
+    id_prefix: str = "",
 ) -> tuple[list, list]:
     """
     Gera cotas e chamadas ancoradas nas arestas detectadas da imagem (`geom`)
@@ -1086,6 +1279,7 @@ def build_cotas_from_geom(
 
     res = resumo_sav.get("resumo", {})
     r_info = res.get(room_key, {})
+    tag = f"p{id_prefix}_{prancha_idx}" if id_prefix else f"p{prancha_idx}"
 
     # --- CASO 1: PLANTA BAIXA GERAL ou PLANTA BAIXA POR AMBIENTE ---
     # Regra estrita: cotas limpas (SOMENTE números, sem a palavra "Profundidade")
@@ -1108,7 +1302,7 @@ def build_cotas_from_geom(
                 sx2 = sx1 + max(18.0, slot)
                 place_cota_smart(
                     cotas_out, occupied,
-                    f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                    f"{tag}_cota_{len(cotas_out)+1}",
                     sx1, y_bar, sx2, y_bar, val_str, horizontal=True
                 )
 
@@ -1126,7 +1320,7 @@ def build_cotas_from_geom(
                     px_c = left_mm + step * (idx + 1)
                     place_cota_smart(
                         cotas_out, occupied,
-                        f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                        f"{tag}_cota_{len(cotas_out)+1}",
                         px_c - 10.0, y_bot, px_c + 10.0, y_bot, pval, horizontal=True
                     )
             return cotas_out, chamadas_out
@@ -1152,7 +1346,7 @@ def build_cotas_from_geom(
             for idx, val_str in enumerate(larguras):
                 place_cota_smart(
                     cotas_out, occupied,
-                    f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                    f"{tag}_cota_{len(cotas_out)+1}",
                     v_edges_mm[idx], y_top, v_edges_mm[idx + 1], y_top,
                     val_str, horizontal=True,
                 )
@@ -1162,7 +1356,7 @@ def build_cotas_from_geom(
                 sx1 = left_mm + idx * slot
                 place_cota_smart(
                     cotas_out, occupied,
-                    f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                    f"{tag}_cota_{len(cotas_out)+1}",
                     sx1, y_top, sx1 + slot - 3.0, y_top,
                     val_str, horizontal=True,
                 )
@@ -1176,7 +1370,7 @@ def build_cotas_from_geom(
                 sy2 = sy1 + 16.0
             place_cota_smart(
                 cotas_out, occupied,
-                f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                f"{tag}_cota_{len(cotas_out)+1}",
                 x_side, sy1, x_side, sy2, pval, horizontal=False
             )
         return cotas_out, chamadas_out
@@ -1200,7 +1394,7 @@ def build_cotas_from_geom(
                     sx2 = sx1 + slot - 2.0
                 place_cota_smart(
                     cotas_out, occupied,
-                    f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+                    f"{tag}_cota_{len(cotas_out)+1}",
                     sx1, y_top, sx2, y_top, p["w_txt"], horizontal=True
                 )
 
@@ -1209,7 +1403,7 @@ def build_cotas_from_geom(
         x_side = min(286.0, right_mm + 5.5)
         place_cota_smart(
             cotas_out, occupied,
-            f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+            f"{tag}_cota_{len(cotas_out)+1}",
             x_side, top_mm, x_side, bot_mm, fmt_medida(h_max), horizontal=False
         )
 
@@ -1224,7 +1418,7 @@ def build_cotas_from_geom(
             txt_friso = "Painel sistema encaixe friso 15mm"
         place_callout_smart(
             chamadas_out, occupied,
-            f"p{prancha_idx}_cham_{len(chamadas_out)+1}",
+            f"{tag}_cham_{len(chamadas_out)+1}",
             cx_mm, max(16.0, top_mm + 16.0), cx_mm, top_mm + 26.0, txt_friso
         )
         return cotas_out, chamadas_out
@@ -1255,7 +1449,7 @@ def build_cotas_from_geom(
             sx2 = sx1 + slot - 2.0
         place_cota_smart(
             cotas_out, occupied,
-            f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+            f"{tag}_cota_{len(cotas_out)+1}",
             sx1, y_target, sx2, y_target, m["w_txt"], horizontal=True
         )
 
@@ -1273,13 +1467,13 @@ def build_cotas_from_geom(
     x_left = max(8.5, left_mm - 5.5)
     place_cota_smart(
         cotas_out, occupied,
-        f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+        f"{tag}_cota_{len(cotas_out)+1}",
         x_right, top_mm, x_right, bot_mm, alt_vals[0], horizontal=False
     )
     if len(alt_vals) > 1:
         place_cota_smart(
             cotas_out, occupied,
-            f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+            f"{tag}_cota_{len(cotas_out)+1}",
             x_left, top_mm + (bot_mm - top_mm) * 0.25, x_left, bot_mm - 8.0, alt_vals[1], horizontal=False
         )
 
@@ -1287,14 +1481,14 @@ def build_cotas_from_geom(
     if 30 in r_info.get("espessuras", []) or "30mm" in norm_text(obs_text):
         place_cota_smart(
             cotas_out, occupied,
-            f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+            f"{tag}_cota_{len(cotas_out)+1}",
             x_left, top_mm + 12.0, x_left, top_mm + 16.0, "30", horizontal=False
         )
     elif r_info.get("rodapes"):
         rod = str(r_info["rodapes"][0])
         place_cota_smart(
             cotas_out, occupied,
-            f"p{prancha_idx}_cota_{len(cotas_out)+1}",
+            f"{tag}_cota_{len(cotas_out)+1}",
             x_right - 12.0, max(top_mm + 10.0, bot_mm - 12.0), x_right - 12.0, bot_mm, rod, horizontal=False
         )
 
@@ -1304,21 +1498,21 @@ def build_cotas_from_geom(
     if prof:
         place_callout_smart(
             chamadas_out, occupied,
-            f"p{prancha_idx}_cham_{len(chamadas_out)+1}",
+            f"{tag}_cham_{len(chamadas_out)+1}",
             left_mm + 25.0, min(164.0, bot_mm + 8.0), cx_mm - 12.0, cy_mm + 12.0,
             f"Profundidade {prof}"
         )
     if "led" in obs_low:
         place_callout_smart(
             chamadas_out, occupied,
-            f"p{prancha_idx}_cham_{len(chamadas_out)+1}",
+            f"{tag}_cham_{len(chamadas_out)+1}",
             right_mm - 26.0, max(14.0, top_mm + 10.0), cx_mm + 15.0, top_mm + 24.0,
             "LED 3000K (prever fonte)"
         )
     if "30mm" in obs_low or "engross" in obs_low:
         place_callout_smart(
             chamadas_out, occupied,
-            f"p{prancha_idx}_cham_{len(chamadas_out)+1}",
+            f"{tag}_cham_{len(chamadas_out)+1}",
             left_mm + 26.0, max(16.0, top_mm + 14.0), cx_mm - 18.0, top_mm + 28.0,
             "Prateleira engrossada 30mm"
         )
@@ -1330,9 +1524,26 @@ def build_cotas_from_geom(
 # 5. MONTAGEM DO projeto.json
 # ---------------------------------------------------------------------------
 
+def _resolve_obs_text(room_key: str, ambiente_label: str, tipo_vista: str, contrato_info: dict) -> str:
+    if tipo_vista == "planta_geral":
+        return contrato_info["condicoes_gerais"]
+    amb_obs = contrato_info.get("ambientes_obs") or {}
+    if room_key in amb_obs:
+        obs_text = amb_obs[room_key]
+    else:
+        matched_key = _match_key_in_candidates(ambiente_label, list(amb_obs.keys()))
+        obs_text = amb_obs.get(
+            matched_key,
+            f"OBS: {ambiente_label} 100% MDF — conforme especificações do contrato.",
+        )
+    if not obs_text.upper().startswith("OBS:"):
+        obs_text = "OBS: " + obs_text
+    return obs_text
+
+
 def gerar_projeto(
     pasta_cliente: Path,
-    sav_arg: str | None = None,
+    sav_arg: str | list[str] | None = None,
     contrato_arg: str | None = None,
     prints_arg: str | None = None,
     logo_arg: str | None = None,
@@ -1341,6 +1552,8 @@ def gerar_projeto(
     cliente_override: str | None = None,
     salvar_em_disco: bool = True,
     retornar_projeto: bool = False,
+    ambiente_filtro: str | None = None,
+    apenas_prints_dos_ambientes: bool = False,
 ):
     pasta_cliente = pasta_cliente.resolve()
     contrato_path = localizar_contrato(pasta_cliente, contrato_arg)
@@ -1371,13 +1584,75 @@ def gerar_projeto(
             else:
                 contrato_info["ambientes_obs"][key] = obs_entry
 
-    sav_path, sav_entry = localizar_sav(pasta_cliente, sav_arg)
-    sav_info = extrair_promob_sav(sav_path, sav_entry)
+    # Resolver 1 ou vários arquivos .sav/.promob
+    sav_avisos: list[str] = []
+    sav_entries: list[tuple[Path, str]] = []
+    if isinstance(sav_arg, (list, tuple)):
+        sav_list_clean = [str(x).strip() for x in sav_arg if str(x or "").strip()]
+        if not sav_list_clean:
+            p0, e0 = localizar_sav(pasta_cliente, None)
+            if p0 and e0:
+                sav_entries.append((p0, e0))
+        else:
+            seen_savs = set()
+            erros_sav = []
+            for sp in sav_list_clean:
+                try:
+                    p_res, e_res = localizar_sav(pasta_cliente, sp)
+                    if p_res and e_res:
+                        k_res = str(p_res).lower()
+                        if k_res not in seen_savs:
+                            seen_savs.add(k_res)
+                            sav_entries.append((p_res, e_res))
+                except Exception as exc:
+                    erros_sav.append(f'"{Path(sp).name}": {exc}')
+            if not sav_entries and erros_sav:
+                raise ValueError("Nenhum arquivo do Promob pôde ser lido. " + " | ".join(erros_sav))
+            sav_avisos.extend(erros_sav)
+    else:
+        sav_path_single, sav_entry_single = localizar_sav(pasta_cliente, sav_arg)
+        if sav_path_single and sav_entry_single:
+            sav_entries.append((sav_path_single, sav_entry_single))
+
+    ambiente_filtro_clean = str(ambiente_filtro or "").strip() or None
+    sav_info, extracao_avisos = extrair_multiplos_sav(sav_entries, default_ambiente=ambiente_filtro_clean)
+    sav_avisos.extend(extracao_avisos)
+
+    room_labels: dict[str, str] = dict(sav_info.get("room_labels") or {})
+    areas_ordem: list[str] = list(sav_info.get("areas_ordem") or [])
+
+    # Filtro opcional de ambiente / prints
+    allowed_keys: set[str] | None = None
+    filtro_key: str | None = None
+    if ambiente_filtro_clean:
+        filtro_key = (
+            _match_key_in_candidates(ambiente_filtro_clean, areas_ordem, room_labels)
+            or canonical_room_key(ambiente_filtro_clean)
+        )
+        room_labels[filtro_key] = _format_room_label(filtro_key, ambiente_filtro_clean)
+        allowed_keys = {filtro_key}
+    elif apenas_prints_dos_ambientes and areas_ordem:
+        allowed_keys = set(areas_ordem)
 
     prints_dir, print_files = localizar_prints(pasta_cliente, prints_arg)
-    if retornar_projeto and not print_files:
-        raise ValueError(f"Nenhuma imagem (.png/.jpg) encontrada na pasta de prints: {prints_dir}")
-    fallback_keys = sav_info.get("areas_ordem", [])
+    if allowed_keys is not None and print_files:
+        filtrados = []
+        matched_other_count = 0
+        for img_path in print_files:
+            m_ok, m_other = _print_matches_allowed_rooms(img_path.name, allowed_keys, areas_ordem, room_labels)
+            if m_ok:
+                filtrados.append(img_path)
+            elif m_other:
+                matched_other_count += 1
+        # Se o usuário enviou prints com nomes livres apenas para um único ambiente (nenhum parecia ser de outro cômodo)
+        if not filtrados and filtro_key and matched_other_count == 0:
+            print_files = list(print_files)
+        else:
+            if not filtrados and print_files:
+                sav_avisos.append("Nenhum print da pasta correspondeu aos nomes do(s) ambiente(s) selecionado(s); gerando prancha(s) em branco com as medidas.")
+            print_files = filtrados
+
+    fallback_keys = [filtro_key] if filtro_key else areas_ordem
 
     # Logo (opcional, neutra se não fornecida)
     logo_src = ""
@@ -1395,56 +1670,86 @@ def gerar_projeto(
             raw_b64 = base64.b64encode(lp.read_bytes()).decode("ascii")
             logo_src = f"data:image/png;base64,{raw_b64}"
 
+    batch_tag = uuid.uuid4().hex[:6]
     pranchas = []
     split_done_rooms = set()
 
-    for img_path in print_files:
-        room_key, is_floor, tipo_vista = infer_print_room(img_path.name, fallback_keys)
-        ambiente_label = pretty_room_name(room_key)
-
-        if tipo_vista == "planta_geral":
-            obs_text = contrato_info["condicoes_gerais"]
-        else:
-            obs_text = contrato_info["ambientes_obs"].get(
-                room_key,
-                f"OBS: {ambiente_label} 100% MDF — conforme especificações do contrato.",
+    if print_files:
+        for img_path in print_files:
+            room_key, is_floor, tipo_vista = infer_print_room(
+                img_path.name,
+                fallback_keys,
+                room_labels=room_labels,
+                ambiente_override=ambiente_filtro_clean,
             )
-            if not obs_text.upper().startswith("OBS:"):
-                obs_text = "OBS: " + obs_text
+            ambiente_label = room_labels.get(room_key) or _format_room_label(room_key, room_key)
+            obs_text = _resolve_obs_text(room_key, ambiente_label, tipo_vista, contrato_info)
 
-        geom = detectar_contorno_e_arestas(img_path)
-        fit = compute_fit_rect(geom["w"], geom["h"])
+            geom = detectar_contorno_e_arestas(img_path)
+            fit = compute_fit_rect(geom["w"], geom["h"])
 
-        try:
-            rel_src = os.path.relpath(img_path, pasta_cliente).replace("\\", "/")
-        except ValueError:
-            rel_src = str(img_path)
+            try:
+                rel_src = os.path.relpath(img_path, pasta_cliente).replace("\\", "/")
+            except ValueError:
+                rel_src = str(img_path)
 
-        r_res = sav_info.get("resumo", {}).get(room_key, {})
+            r_res = sav_info.get("resumo", {}).get(room_key, {})
 
-        # Separação automática de prancha cheia (painel de fundo + móvel complexo)
-        should_split = (
-            not is_floor
-            and tipo_vista in ("vista_fechada", "perspectiva")
-            and room_key not in split_done_rooms
-            and r_res.get("tem_painel_complexo", False)
-            and r_res.get("tem_movel_complexo", False)
-            and (len(r_res.get("paineis", [])) + len(r_res.get("moveis", [])) > 8)
-        )
+            # Separação automática de prancha cheia (painel de fundo + móvel complexo)
+            should_split = (
+                not is_floor
+                and tipo_vista in ("vista_fechada", "perspectiva")
+                and room_key not in split_done_rooms
+                and r_res.get("tem_painel_complexo", False)
+                and r_res.get("tem_movel_complexo", False)
+                and (len(r_res.get("paineis", [])) + len(r_res.get("moveis", [])) > 8)
+            )
 
-        if should_split:
-            split_done_rooms.add(room_key)
-            for suffix, sub_tipo in [("Painel", "vista_painel"), ("Móvel / Nichos", "vista_movel")]:
+            if should_split:
+                split_done_rooms.add(room_key)
+                for suffix, sub_tipo in [("Painel", "vista_painel"), ("Móvel / Nichos", "vista_movel")]:
+                    p_num = len(pranchas) + 1
+                    cotas, chamadas = build_cotas_from_geom(
+                        room_key, sub_tipo, sav_info, geom, fit, obs_text, p_num, id_prefix=batch_tag
+                    )
+                    pranchas.append({
+                        "id": f"prancha_{batch_tag}_{p_num:03d}",
+                        "titulo": f"{ambiente_label} — {suffix}",
+                        "ambiente": ambiente_label,
+                        "areaPromob": room_key,
+                        "tipoVista": sub_tipo,
+                        "selecionada": True,
+                        "fundo": {
+                            "src": rel_src,
+                            "nome": img_path.name,
+                            "origW": geom["w"],
+                            "origH": geom["h"],
+                            "fit": fit,
+                        },
+                        "carimbo": {
+                            "cliente": contrato_info["cliente"],
+                            "ambiente": f"{ambiente_label} ({suffix})",
+                            "obs": obs_text,
+                        },
+                        "overlays": [],
+                        "cotas": cotas,
+                        "chamadas": chamadas,
+                    })
+            else:
                 p_num = len(pranchas) + 1
                 cotas, chamadas = build_cotas_from_geom(
-                    room_key, sub_tipo, sav_info, geom, fit, obs_text, p_num
+                    room_key, tipo_vista, sav_info, geom, fit, obs_text, p_num, id_prefix=batch_tag
+                )
+                sub_titulo = (
+                    "Planta Baixa" if tipo_vista == "planta_ambiente"
+                    else ("Planta Geral" if tipo_vista == "planta_geral" else "Detalhamento")
                 )
                 pranchas.append({
-                    "id": f"prancha_{p_num:03d}",
-                    "titulo": f"{ambiente_label} — {suffix}",
+                    "id": f"prancha_{batch_tag}_{p_num:03d}",
+                    "titulo": f"{ambiente_label} — {sub_titulo}" if tipo_vista != "planta_geral" else "Planta Geral",
                     "ambiente": ambiente_label,
                     "areaPromob": room_key,
-                    "tipoVista": sub_tipo,
+                    "tipoVista": tipo_vista,
                     "selecionada": True,
                     "fundo": {
                         "src": rel_src,
@@ -1455,35 +1760,55 @@ def gerar_projeto(
                     },
                     "carimbo": {
                         "cliente": contrato_info["cliente"],
-                        "ambiente": f"{ambiente_label} ({suffix})",
+                        "ambiente": ambiente_label,
                         "obs": obs_text,
                     },
                     "overlays": [],
                     "cotas": cotas,
                     "chamadas": chamadas,
                 })
-        else:
+    else:
+        # Sem prints: gerar 1 prancha em branco por ambiente contendo as medidas reais extraídas do .sav/.promob
+        rooms_to_emit = [filtro_key] if filtro_key else areas_ordem
+        rooms_with_data = [rk for rk in rooms_to_emit if sav_info.get("resumo", {}).get(rk, {}).get("modulos")]
+        if not rooms_with_data:
+            if retornar_projeto:
+                raise ValueError(
+                    "Nenhum print (.png/.jpg) nem módulo de marcenaria/MDF encontrado para o(s) ambiente(s) informado(s)."
+                )
+        default_fit = {
+            "x": PRINT_ZONE[0],
+            "y": PRINT_ZONE[1],
+            "w": PRINT_ZONE[2],
+            "h": PRINT_ZONE[3],
+        }
+        default_geom = {
+            "w": 1920,
+            "h": 1080,
+            "bbox": (0.12, 0.12, 0.88, 0.84),
+            "v_edges": [0.12, 0.50, 0.88],
+            "h_edges": [0.12, 0.50, 0.84],
+        }
+        for room_key in rooms_with_data:
+            ambiente_label = room_labels.get(room_key) or _format_room_label(room_key, room_key)
+            obs_text = _resolve_obs_text(room_key, ambiente_label, "vista_fechada", contrato_info)
             p_num = len(pranchas) + 1
             cotas, chamadas = build_cotas_from_geom(
-                room_key, tipo_vista, sav_info, geom, fit, obs_text, p_num
-            )
-            sub_titulo = (
-                "Planta Baixa" if tipo_vista == "planta_ambiente"
-                else ("Planta Geral" if tipo_vista == "planta_geral" else "Detalhamento")
+                room_key, "vista_fechada", sav_info, default_geom, default_fit, obs_text, p_num, id_prefix=batch_tag
             )
             pranchas.append({
-                "id": f"prancha_{p_num:03d}",
-                "titulo": f"{ambiente_label} — {sub_titulo}" if tipo_vista != "planta_geral" else "Planta Geral",
+                "id": f"prancha_{batch_tag}_{p_num:03d}",
+                "titulo": f"{ambiente_label} — Detalhamento",
                 "ambiente": ambiente_label,
                 "areaPromob": room_key,
-                "tipoVista": tipo_vista,
+                "tipoVista": "vista_fechada",
                 "selecionada": True,
                 "fundo": {
-                    "src": rel_src,
-                    "nome": img_path.name,
-                    "origW": geom["w"],
-                    "origH": geom["h"],
-                    "fit": fit,
+                    "src": "",
+                    "nome": "",
+                    "origW": 0,
+                    "origH": 0,
+                    "fit": dict(default_fit),
                 },
                 "carimbo": {
                     "cliente": contrato_info["cliente"],
@@ -1495,6 +1820,7 @@ def gerar_projeto(
                 "chamadas": chamadas,
             })
 
+    savs_usados = [str(p) for p, _ in sav_entries]
     projeto = {
         "schemaVersion": "1.0",
         "app": "Editor de Detalhamento",
@@ -1505,7 +1831,8 @@ def gerar_projeto(
             "bgColor": "#545454",
         },
         "fontes": {
-            "sav": str(sav_path) if sav_path else "",
+            "sav": savs_usados[0] if savs_usados else "",
+            "savs": savs_usados,
             "contrato": str(contrato_path) if contrato_path else "",
             "pastaPrints": str(prints_dir),
         },
@@ -1518,19 +1845,24 @@ def gerar_projeto(
 
     resumo = {
         "pranchasGeradas": len(pranchas),
-        "savUsado": str(sav_path) if sav_path else "",
+        "savUsado": savs_usados[0] if savs_usados else "",
+        "savsUsados": savs_usados,
         "pastaPrints": str(prints_dir),
         "totalImagens": len(print_files),
-        "areasSav": sav_info.get("areas_ordem", []),
+        "areasSav": areas_ordem,
         "splitRooms": sorted(split_done_rooms),
+        "ambienteFiltro": ambiente_filtro_clean or "",
+        "avisos": sav_avisos,
     }
 
     if not retornar_projeto:
         print(f"Cliente (Contrato): {projeto['cliente']}")
         print(f"Contrato usado:     {contrato_path}")
-        print(f"SAV Promob usado:   {sav_path}")
+        print(f"SAV Promob usado:   {savs_usados}")
         print(f"Pasta de prints:    {prints_dir} ({len(print_files)} imagens)")
         print(f"Pranchas geradas:   {len(pranchas)} (separadas por painel+movel: {sorted(split_done_rooms)})")
+        if sav_avisos:
+            print(f"Avisos:             {sav_avisos}")
         print(f"Projeto salvo em:   {saida_path}")
         return saida_path
     return projeto, resumo

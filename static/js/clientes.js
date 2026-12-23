@@ -316,53 +316,165 @@ export async function abrirModalImportarPromob() {
   if (localFields) localFields.style.display = state.cloudMode ? "none" : "flex";
   if (cloudFields) cloudFields.style.display = state.cloudMode ? "flex" : "none";
 
+  const prevCount = (state.projeto.pranchas || []).length;
+  const modoWrap = document.getElementById("ip-modo-wrap");
+  const radioAdd = document.getElementById("ip-modo-add");
+  const radioReplace = document.getElementById("ip-modo-replace");
+  const modoCount = document.getElementById("ip-modo-count");
+  if (modoWrap) {
+    modoWrap.style.display = prevCount > 0 ? "flex" : "none";
+  }
+  if (radioAdd) radioAdd.checked = true;
+  if (radioReplace && prevCount === 0) radioReplace.checked = true;
+  if (modoCount) modoCount.textContent = `(mantém as ${prevCount} prancha(s) já existentes)`;
+
+  // Sugestões de ambientes do Orçamento / pranchas atuais
+  const dl = document.getElementById("ip-ambientes-datalist");
+  if (dl) {
+    const names = new Set();
+    (state.projeto.orcamento?.itens || []).forEach(it => {
+      const nm = String(it?.ambiente || it?.titulo || "").trim();
+      if (nm) names.add(nm);
+    });
+    (state.projeto.pranchas || []).forEach(pr => {
+      const nm = String(pr?.ambiente || "").trim();
+      if (nm) names.add(nm);
+    });
+    dl.innerHTML = Array.from(names).map(n => `<option value="${escapeHtml(n)}"></option>`).join("");
+  }
+
+  const inpAmbFiltro = document.getElementById("ip-ambiente-filtro");
+  const chkFiltrarPrints = document.getElementById("ip-filtrar-prints");
   const chkOrc = document.getElementById("ip-usar-orc");
   const btnRun = document.getElementById("ip-btn-run");
+  if (inpAmbFiltro) inpAmbFiltro.value = "";
+  if (chkFiltrarPrints) chkFiltrarPrints.checked = true;
   if (chkOrc) chkOrc.checked = true;
+
+  const getSelectedMode = () => (prevCount > 0 && radioAdd?.checked) ? "adicionar" : "substituir";
   document.getElementById("ip-btn-cancel").onclick = () => modal.classList.remove("open");
   modal.classList.add("open");
 
   if (state.cloudMode) {
     const inpSavFile = document.getElementById("ip-sav-file");
+    const inpSavInfo = document.getElementById("ip-sav-file-info");
     const inpPrintsFiles = document.getElementById("ip-prints-files");
     if (inpSavFile) inpSavFile.value = "";
     if (inpPrintsFiles) inpPrintsFiles.value = "";
+    if (inpSavInfo) {
+      inpSavInfo.textContent = "Você pode selecionar 1 arquivo da casa inteira ou vários arquivos separados por ambiente (ex.: Cozinha.promob, Suíte.promob).";
+    }
+    if (inpSavFile) {
+      inpSavFile.onchange = () => {
+        const fs = Array.from(inpSavFile.files || []);
+        if (!inpSavInfo) return;
+        if (!fs.length) {
+          inpSavInfo.textContent = "Você pode selecionar 1 arquivo da casa inteira ou vários arquivos separados por ambiente.";
+        } else if (fs.length === 1) {
+          inpSavInfo.textContent = `1 arquivo selecionado: ${fs[0].name}`;
+        } else {
+          const preview = fs.slice(0, 4).map(f => f.name).join(", ");
+          inpSavInfo.textContent = `${fs.length} arquivos selecionados: ${preview}${fs.length > 4 ? ` (+${fs.length - 4})` : ""}`;
+        }
+      };
+    }
+
     btnRun.onclick = async () => {
-      const savFile = inpSavFile?.files?.[0];
-      if (!savFile) {
-        emit("toast", { msg: "Selecione o arquivo .sav ou .promob.", type: "warn" });
+      const savFiles = Array.from(inpSavFile?.files || []);
+      if (!savFiles.length) {
+        emit("toast", { msg: "Selecione pelo menos um arquivo .sav ou .promob.", type: "warn" });
         return;
       }
+      const modo = getSelectedMode();
+      const ambienteFiltro = (inpAmbFiltro?.value || "").trim();
+      const filtrarPrints = Boolean(chkFiltrarPrints?.checked);
       btnRun.disabled = true;
       const oldTxt = btnRun.textContent;
       btnRun.textContent = "Enviando e processando...";
       try {
-        const savB64 = await new Promise((res, rej) => {
+        const readAsB64 = (file) => new Promise((res, rej) => {
           const rd = new FileReader();
-          rd.onload = () => res(String(rd.result || ""));
+          rd.onload = () => {
+            const raw = String(rd.result || "");
+            const idxComma = raw.indexOf(",");
+            res(idxComma >= 0 ? raw.slice(idxComma + 1) : raw);
+          };
           rd.onerror = rej;
-          rd.readAsDataURL(savFile);
+          rd.readAsDataURL(file);
         });
+
+        const savPayloads = [];
+        for (const sf of savFiles) {
+          savPayloads.push({ name: sf.name, base64: await readAsB64(sf) });
+        }
+
         const printFiles = Array.from(inpPrintsFiles?.files || []);
         const uploadedPrints = [];
-        for (const f of printFiles) {
+        for (let i = 0; i < printFiles.length; i++) {
+          btnRun.textContent = `Enviando print ${i + 1}/${printFiles.length}...`;
+          const f = printFiles[i];
           const asset = await uploadOrInlineAsset(f);
           uploadedPrints.push({ nome: f.name, src: asset.src, w: asset.w, h: asset.h });
         }
-        const res = await importarPromobUploadAPI({
-          savName: savFile.name,
-          savBase64: savB64,
-          prints: uploadedPrints,
-          cliente: state.projeto.orcamento?.cliente || state.projeto.cliente || "",
-          orcamentoItens: chkOrc?.checked ? (state.projeto.orcamento?.itens || []) : null
-        });
-        if (!res.ok) {
-          emit("toast", { msg: res.error || "Falha ao processar arquivo Promob.", type: "err" });
-          return;
+
+        // Agrupar em lotes <= 2.8MB base64 para nunca exceder o limite da Vercel
+        const MAX_BATCH = 2800000;
+        const batches = [];
+        let curBatch = [];
+        let curSize = 0;
+        for (const sp of savPayloads) {
+          const len = sp.base64.length;
+          if (curBatch.length > 0 && curSize + len > MAX_BATCH) {
+            batches.push(curBatch);
+            curBatch = [];
+            curSize = 0;
+          }
+          curBatch.push(sp);
+          curSize += len;
         }
-        state.projeto.pranchas = res.pranchas || [];
+        if (curBatch.length) batches.push(curBatch);
+
+        const novasPranchas = [];
+        const avisosAll = [];
+        for (let b = 0; b < batches.length; b++) {
+          btnRun.textContent = batches.length > 1
+            ? `Processando lote ${b + 1}/${batches.length}...`
+            : "Processando Promob...";
+          const res = await importarPromobUploadAPI({
+            savFiles: batches[b],
+            prints: uploadedPrints,
+            cliente: state.projeto.orcamento?.cliente || state.projeto.cliente || "",
+            orcamentoItens: chkOrc?.checked ? (state.projeto.orcamento?.itens || []) : null,
+            ambienteFiltro: ambienteFiltro || undefined,
+            apenasPrintsDosAmbientes: batches.length > 1 ? true : filtrarPrints
+          });
+          if (!res.ok) {
+            emit("toast", { msg: res.error || "Falha ao processar arquivo(s) Promob.", type: "err" });
+            return;
+          }
+          (res.pranchas || []).forEach(pr => novasPranchas.push(pr));
+          (res.resumo?.avisos || []).forEach(av => avisosAll.push(av));
+        }
+
+        const existing = Array.isArray(state.projeto.pranchas) ? state.projeto.pranchas : [];
+        if (modo === "adicionar" && existing.length > 0) {
+          const usedIds = new Set(existing.map(p => String(p.id || "")));
+          novasPranchas.forEach((np, idx) => {
+            let pid = String(np.id || "");
+            if (!pid || usedIds.has(pid)) {
+              pid = `prancha_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+              np.id = pid;
+            }
+            usedIds.add(pid);
+          });
+          state.projeto.pranchas = existing.concat(novasPranchas);
+          state.activePranchaIdx = novasPranchas.length ? existing.length : state.activePranchaIdx;
+        } else {
+          state.projeto.pranchas = novasPranchas;
+          state.activePranchaIdx = 0;
+        }
+
         await cloudPreloadSignedUrls(state.projeto, state.config);
-        state.activePranchaIdx = 0;
         state.selectedItem = null;
         state.undoStack = [];
         state.redoStack = [];
@@ -373,9 +485,14 @@ export async function abrirModalImportarPromob() {
         emit("applyZoom");
         salvarProjetoSilencioso();
         modal.classList.remove("open");
+        const acaoTxt = (modo === "adicionar" && existing.length > 0)
+          ? `${novasPranchas.length} prancha(s) adicionada(s) (total: ${state.projeto.pranchas.length})`
+          : `${novasPranchas.length} prancha(s) gerada(s)`;
         emit("toast", {
-          msg: `${state.projeto.pranchas.length} prancha(s) gerada(s) do Promob! Apresentação, Orçamento e Contrato preservados.`,
-          type: "ok"
+          msg: avisosAll.length
+            ? `${acaoTxt}. Aviso: ${avisosAll[0]}`
+            : `${acaoTxt}! Apresentação, Orçamento e Contrato preservados.`,
+          type: avisosAll.length ? "warn" : "ok"
         });
       } catch (err) {
         emit("toast", { msg: "Erro ao importar Promob: " + err.message, type: "err" });
@@ -387,25 +504,47 @@ export async function abrirModalImportarPromob() {
     return;
   }
 
-  const selSav = document.getElementById("ip-sav-sel");
+  const savListWrap = document.getElementById("ip-sav-list-wrap");
+  const savListEl = document.getElementById("ip-sav-list");
+  const savListTitle = document.getElementById("ip-sav-list-title");
   const inpSav = document.getElementById("ip-sav-path");
   const selPrints = document.getElementById("ip-prints-sel");
   const inpPrints = document.getElementById("ip-prints-dir");
 
-  if (inpSav) inpSav.value = state.projeto.fontes?.sav || "";
+  if (inpSav) inpSav.value = "";
   if (inpPrints) inpPrints.value = state.projeto.fontes?.pastaPrints || "";
-  if (selSav) { selSav.innerHTML = ""; selSav.style.display = "none"; }
+  if (savListWrap) savListWrap.style.display = "none";
+  if (savListEl) savListEl.innerHTML = "";
   if (selPrints) { selPrints.innerHTML = ""; selPrints.style.display = "none"; }
+
+  const getCheckedSavPaths = () => {
+    if (!savListEl) return [];
+    return Array.from(savListEl.querySelectorAll("input[type='checkbox']:checked"))
+      .map(el => el.value)
+      .filter(Boolean);
+  };
 
   try {
     const scan = await listarRendersProjetoAPI();
     if (scan.ok) {
       const savs = scan.arquivosPromob || [];
-      if (savs.length && selSav) {
-        selSav.style.display = "";
-        selSav.innerHTML = `<option value="">-- Selecionar arquivo encontrado na pasta (${savs.length}) --</option>` +
-          savs.map(a => `<option value="${escapeHtml(a.absPath)}">${escapeHtml(a.relPath)}</option>`).join("");
-        selSav.onchange = () => { if (selSav.value && inpSav) inpSav.value = selSav.value; };
+      if (savs.length && savListWrap && savListEl) {
+        savListWrap.style.display = "";
+        if (savListTitle) savListTitle.textContent = `Arquivos Promob encontrados na pasta (${savs.length})`;
+        savListEl.innerHTML = savs.map(a => `
+          <label class="ip-sav-item">
+            <input type="checkbox" value="${escapeHtml(a.absPath)}">
+            <span title="${escapeHtml(a.relPath)}">${escapeHtml(a.relPath)}</span>
+          </label>
+        `).join("");
+        const btnAllSav = document.getElementById("ip-sav-sel-all");
+        const btnNoneSav = document.getElementById("ip-sav-sel-none");
+        if (btnAllSav) btnAllSav.onclick = () => {
+          savListEl.querySelectorAll("input[type='checkbox']").forEach(cb => { cb.checked = true; });
+        };
+        if (btnNoneSav) btnNoneSav.onclick = () => {
+          savListEl.querySelectorAll("input[type='checkbox']").forEach(cb => { cb.checked = false; });
+        };
       }
       const pastas = scan.pastas || [];
       if (pastas.length && selPrints) {
@@ -424,10 +563,14 @@ export async function abrirModalImportarPromob() {
   document.getElementById("ip-btn-sav-browse").onclick = async () => {
     const res = await escolherArquivoAPI(
       state.projeto.pastaProjeto || "",
-      "Selecionar arquivo do Promob (.sav ou .promob)",
-      [["Arquivos Promob", "*.sav *.promob"], ["Todos os arquivos", "*.*"]]
+      "Selecionar arquivo(s) do Promob (.sav ou .promob)",
+      [["Arquivos Promob", "*.sav *.promob"], ["Todos os arquivos", "*.*"]],
+      true
     );
-    if (res.ok && res.path && inpSav) inpSav.value = res.path;
+    if (res.ok && !res.cancelled) {
+      const paths = Array.isArray(res.paths) && res.paths.length ? res.paths : (res.path ? [res.path] : []);
+      if (paths.length && inpSav) inpSav.value = paths.join(" ; ");
+    }
   };
   document.getElementById("ip-btn-prints-browse").onclick = async () => {
     const res = await escolherPastaAPI(state.projeto.pastaProjeto || "", "Selecionar pasta de prints técnicos");
@@ -436,6 +579,18 @@ export async function abrirModalImportarPromob() {
   document.getElementById("ip-btn-cancel").onclick = () => modal.classList.remove("open");
 
   btnRun.onclick = async () => {
+    const checkedPaths = getCheckedSavPaths();
+    const typedPaths = (inpSav?.value || "").split(";").map(s => s.trim()).filter(Boolean);
+    const seenP = new Set();
+    const savPaths = [];
+    for (const p of checkedPaths.concat(typedPaths)) {
+      const k = p.toLowerCase();
+      if (!seenP.has(k)) { seenP.add(k); savPaths.push(p); }
+    }
+    const modo = getSelectedMode();
+    const ambienteFiltro = (inpAmbFiltro?.value || "").trim();
+    const filtrarPrints = Boolean(chkFiltrarPrints?.checked);
+
     btnRun.disabled = true;
     const oldTxt = btnRun.textContent;
     btnRun.textContent = "Lendo Promob e cotando...";
@@ -443,18 +598,24 @@ export async function abrirModalImportarPromob() {
       const res = await importarPromobAPI({
         projectPath: state.projectPath || "",
         pastaProjeto: state.projeto.pastaProjeto || "",
-        savPath: (inpSav?.value || "").trim(),
+        savPath: savPaths[0] || "",
+        savPaths,
         printsDir: (inpPrints?.value || "").trim(),
         usarObsOrcamento: Boolean(chkOrc?.checked),
+        modoImportacao: modo,
+        ambienteFiltro: ambienteFiltro || undefined,
+        apenasPrintsDosAmbientes: filtrarPrints,
         projetoAtual: state.projeto
       });
       if (!res.ok || !res.projeto) {
         emit("toast", { msg: res.error || "Falha ao importar do Promob.", type: "err" });
         return;
       }
+      const antes = res.resumo?.pranchasAntes ?? prevCount;
+      const novas = res.resumo?.pranchasNovas ?? 0;
       state.projeto = res.projeto;
       if (res.path) state.projectPath = res.path;
-      state.activePranchaIdx = 0;
+      state.activePranchaIdx = (modo === "adicionar" && antes > 0 && novas > 0) ? antes : 0;
       state.selectedItem = null;
       state.undoStack = [];
       state.redoStack = [];
@@ -465,10 +626,16 @@ export async function abrirModalImportarPromob() {
       emit("renderAll");
       emit("applyZoom");
       modal.classList.remove("open");
-      const qtd = res.resumo?.pranchasGeradas ?? (state.projeto.pranchas || []).length;
+      const total = (state.projeto.pranchas || []).length;
+      const avisos = res.resumo?.avisos || [];
+      const acaoTxt = (modo === "adicionar" && antes > 0)
+        ? `${novas} prancha(s) adicionada(s) (total: ${total})`
+        : `${total} prancha(s) gerada(s)`;
       emit("toast", {
-        msg: `${qtd} prancha(s) gerada(s) do Promob. Apresentação, Orçamento e Contrato preservados!`,
-        type: "ok"
+        msg: avisos.length
+          ? `${acaoTxt}. Aviso: ${avisos[0]}`
+          : `${acaoTxt}. Apresentação, Orçamento e Contrato preservados!`,
+        type: avisos.length ? "warn" : "ok"
       });
     } catch (err) {
       emit("toast", { msg: "Erro ao importar do Promob: " + err.message, type: "err" });

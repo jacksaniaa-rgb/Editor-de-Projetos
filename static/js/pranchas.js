@@ -19,6 +19,88 @@ export function syncOnlyMarkedState() {
   }
 }
 
+export function updateOnlyEnvSelect() {
+  const sel = document.getElementById("sel-only-env");
+  if (!sel) return;
+  const pranchas = state.projeto.pranchas || [];
+  const total = pranchas.length;
+  const envStats = new Map();
+  let markedTotal = 0;
+
+  pranchas.forEach(p => {
+    const env = (p.ambiente || "Geral").trim();
+    const isMarked = p.selecionada !== false;
+    if (isMarked) markedTotal += 1;
+    if (!envStats.has(env)) envStats.set(env, { total: 0, marked: 0 });
+    const st = envStats.get(env);
+    st.total += 1;
+    if (isMarked) st.marked += 1;
+  });
+
+  sel.innerHTML = "";
+  const optAll = document.createElement("option");
+  optAll.value = "__ALL__";
+  optAll.textContent = `Todos os ambientes (${total})`;
+  sel.appendChild(optAll);
+
+  let singleFullEnv = null;
+  let envsWithMarked = 0;
+  for (const [envName, st] of envStats.entries()) {
+    const opt = document.createElement("option");
+    opt.value = envName;
+    opt.textContent = `Só: ${envName} (${st.total})`;
+    sel.appendChild(opt);
+    if (st.marked > 0) {
+      envsWithMarked += 1;
+      if (st.marked === st.total) singleFullEnv = envName;
+    }
+  }
+
+  sel.disabled = total === 0;
+  if (total === 0 || markedTotal === total) {
+    sel.value = "__ALL__";
+  } else if (envsWithMarked === 1 && singleFullEnv) {
+    sel.value = singleFullEnv;
+  } else {
+    const optCustom = document.createElement("option");
+    optCustom.value = "__CUSTOM__";
+    optCustom.textContent = `Seleção personalizada (${markedTotal} de ${total})`;
+    optCustom.disabled = true;
+    sel.insertBefore(optCustom, optAll.nextSibling);
+    sel.value = "__CUSTOM__";
+  }
+}
+
+export function selecionarSomenteAmbiente(envName) {
+  if (!envName || envName === "__ALL__") {
+    selecionarTodas(true);
+    return;
+  }
+  const pranchas = state.projeto.pranchas || [];
+  let cnt = 0;
+  let firstIdx = -1;
+  pranchas.forEach((p, idx) => {
+    const match = (p.ambiente || "Geral").trim() === envName;
+    p.selecionada = match;
+    if (match) {
+      if (firstIdx < 0) firstIdx = idx;
+      cnt += 1;
+    }
+  });
+  if (cnt === 0) return;
+  state.onlyMarked = true;
+  state.activePranchaIdx = firstIdx;
+  state.selectedItem = null;
+  ensureActivePranchaIsMarked();
+  setDirty(true);
+  salvarProjetoSilencioso();
+  emit("renderAll");
+  emit("toast", {
+    msg: `Exibindo somente "${envName}" (${cnt} prancha(s) no preview e no PDF).`,
+    type: "ok"
+  });
+}
+
 export function updateSelectionCount() {
   const pranchas = state.projeto.pranchas || [];
   const n = pranchas.filter(p => p.selecionada !== false).length;
@@ -33,6 +115,7 @@ export function updateSelectionCount() {
   if (btnFilter) {
     btnFilter.classList.toggle("active", Boolean(state.onlyMarked));
   }
+  updateOnlyEnvSelect();
 }
 
 export function renderSidebar() {
@@ -112,6 +195,19 @@ export function renderSidebar() {
     const nameSpan = document.createElement("span");
     nameSpan.className = "env-group-name";
     nameSpan.textContent = envName;
+    nameSpan.title = envName;
+
+    const btnOnly = document.createElement("button");
+    btnOnly.type = "button";
+    btnOnly.className = "btn-only-env";
+    btnOnly.textContent = "Só este";
+    btnOnly.title = `Mostrar e exportar somente "${envName}"`;
+    btnOnly.addEventListener("mousedown", (e) => e.stopPropagation());
+    btnOnly.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btnOnly.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selecionarSomenteAmbiente(envName);
+    });
 
     const cntSpan = document.createElement("span");
     cntSpan.className = "env-group-count";
@@ -120,6 +216,7 @@ export function renderSidebar() {
     head.appendChild(chev);
     head.appendChild(grpChk);
     head.appendChild(nameSpan);
+    head.appendChild(btnOnly);
     head.appendChild(cntSpan);
     head.addEventListener("click", () => {
       state.collapsedEnvs[envName] = !state.collapsedEnvs[envName];
