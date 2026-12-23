@@ -25,6 +25,7 @@ import {
 import { resetApresentacaoCache } from "./apresentacao.js";
 import { ensureDocStructures, setActiveTab } from "./documentos.js";
 import { syncOnlyMarkedState } from "./pranchas.js";
+import { getOpenTaskCountsByClient, abrirAtividadesParaCliente } from "./gestao.js";
 
 function nomeDisplayCliente(proj) {
   return String(proj?.orcamento?.cliente || proj?.cliente || proj?.contrato?.nome || "").trim() || "Cliente";
@@ -171,9 +172,13 @@ export async function renderClientesHome() {
   }
 
   try {
-    const lista = state.cloudMode
-      ? await cloudListProjetos()
-      : ((await listarProjetosRecentesAPI()).ok ? (await listarProjetosRecentesAPI()).projetos || [] : []);
+    const [listaRaw, pendMap] = await Promise.all([
+      state.cloudMode
+        ? cloudListProjetos()
+        : listarProjetosRecentesAPI().then(r => (r.ok ? r.projetos || [] : [])),
+      getOpenTaskCountsByClient().catch(() => ({ byId: {}, byName: {} }))
+    ]);
+    const lista = listaRaw || [];
     if (!wrap) return;
     if (!lista.length) {
       wrap.innerHTML = `
@@ -191,6 +196,14 @@ export async function renderClientesHome() {
       const statusBadge = p.existe
         ? `<span class="pill-tag pill-ok">${state.cloudMode ? "Nuvem" : "Pronto"}</span>`
         : `<span class="pill-tag pill-warn">Pasta não encontrada</span>`;
+      const normName = String(p.cliente || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const pendCount = Math.max(
+        pendMap?.byId?.[p.id || ""] || 0,
+        pendMap?.byName?.[normName] || 0
+      );
+      const pendPill = pendCount > 0
+        ? `<button type="button" class="pill-tag pill-pendencia cli-pend-btn" data-cliente="${escapeHtml(p.cliente || "")}" title="Ver atividades pendentes deste cliente">${pendCount} pendência${pendCount === 1 ? "" : "s"}</button>`
+        : "";
       return `
         <article class="cliente-card" data-idx="${idx}">
           <div class="cliente-card-top">
@@ -205,6 +218,7 @@ export async function renderClientesHome() {
             <span class="pill-tag">${Number(p.slidesCount || 0)} slides</span>
             <span class="pill-tag">${Number(p.orcamentoCount || 0)} itens no orçamento</span>
             <span class="pill-tag">${Number(p.pranchasCount || 0)} pranchas</span>
+            ${pendPill}
           </div>
           <div class="cliente-card-actions">
             <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.id || p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
@@ -213,6 +227,13 @@ export async function renderClientesHome() {
           </div>
         </article>`;
     }).join("");
+
+    wrap.querySelectorAll(".cli-pend-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        abrirAtividadesParaCliente(btn.dataset.cliente || "");
+      });
+    });
 
     wrap.querySelectorAll(".cli-open-btn").forEach(btn => {
       btn.addEventListener("click", () => abrirClienteNoEditor(btn.dataset.path));

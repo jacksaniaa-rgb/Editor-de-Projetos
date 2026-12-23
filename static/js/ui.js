@@ -23,6 +23,8 @@ export function injectStaticIcons() {
     ["nav-ic-orc", "fileText", null],
     ["nav-ic-con", "fileCheck", null],
     ["nav-ic-ap", "presentation", null],
+    ["nav-ic-atividades", "checkSquare", null],
+    ["nav-ic-comissoes", "dollarSign", null],
     ["nav-ic-clientes", "users", null],
     ["nav-ic-abrir", "folderOpen", null],
     ["nav-ic-salvar", "save", null],
@@ -331,9 +333,13 @@ export function updateHeaderAndStatusBar() {
   // Badge do cliente no header
   const badge = document.getElementById("project-badge");
   if (badge) {
-    badge.textContent = state.hasProject
-      ? (state.projeto.orcamento?.cliente || state.projeto.cliente || "Projeto sem título")
-      : "Nenhum cliente aberto";
+    if (state.hasProject) {
+      badge.textContent = state.projeto.orcamento?.cliente || state.projeto.cliente || "Projeto sem título";
+    } else if (state.activeTab === "atividades" || state.activeTab === "comissoes") {
+      badge.textContent = "Gestão Geral";
+    } else {
+      badge.textContent = "Nenhum cliente aberto";
+    }
   }
 
   // Status de salvamento

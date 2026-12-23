@@ -8,6 +8,8 @@ __pycache__/
 # Estado e caminhos locais da máquina Windows
 ultimo_projeto.txt
 projetos_recentes.json
+comissoes_local.json
+atividades_local.json
 
 # Referência visual local (prints privados de cliente)
 referencia-canva/

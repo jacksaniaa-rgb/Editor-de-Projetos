@@ -464,3 +464,112 @@ export function extractFilenameFromHeader(resp, fallback) {
   if (m) return m[1];
   return fallback;
 }
+
+// =============================================================================
+// Gestão: Comissões (individual / Admin vê tudo) & Atividades (equipe)
+// =============================================================================
+
+export async function cloudListProjetosComValores() {
+  const rows = await sbRest("projetos?select=id,cliente,dados,atualizado_em&order=atualizado_em.desc");
+  return (rows || []).map(r => {
+    const d = (r.dados && typeof r.dados === "object") ? r.dados : {};
+    const orc = d.orcamento || {};
+    const con = d.contrato || {};
+    const somaOrc = (orc.itens || []).reduce((acc, it) => acc + (Number(it.valor) || 0), 0);
+    const valFinal = Number(con.valorFinal || 0) || somaOrc;
+    return {
+      id: r.id,
+      cliente: String(con.nome || orc.cliente || d.cliente || r.cliente || "Cliente").trim(),
+      valorPedido: Math.round(valFinal * 100) / 100,
+      valorOrcamento: Math.round(somaOrc * 100) / 100,
+      dataFechamento: con.dataFechamento || orc.data || "",
+      atualizadoEm: r.atualizado_em ? new Date(r.atualizado_em).toLocaleDateString("pt-BR") : ""
+    };
+  });
+}
+
+export async function cloudListComissoes() {
+  const rows = await sbRest("comissoes?select=*&order=ano_venda.desc,mes_venda.desc,criado_em.desc");
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function cloudSaveComissao(item) {
+  const payload = {
+    vendedor_nome: String(item.vendedor_nome || ""),
+    projeto_id: item.projeto_id || null,
+    data_venda: String(item.data_venda || ""),
+    ano_venda: Number(item.ano_venda),
+    mes_venda: Number(item.mes_venda),
+    ano_recebimento: Number(item.ano_recebimento),
+    mes_recebimento: Number(item.mes_recebimento),
+    cliente: String(item.cliente || "").trim(),
+    empresa: String(item.empresa || "DF Móveis Planejado").trim(),
+    valor_pedido: Number(item.valor_pedido || 0),
+    percentual: Number(item.percentual || 0),
+    valor_comissao: Math.round(Number(item.valor_pedido || 0) * Number(item.percentual || 0)) / 100,
+    status: item.status === "recebida" ? "recebida" : "a_receber",
+    observacoes: String(item.observacoes || ""),
+    atualizado_em: new Date().toISOString()
+  };
+  if (item.user_id) payload.user_id = item.user_id;
+  if (item.id) {
+    const rows = await sbRest(`comissoes?id=eq.${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify(payload)
+    });
+    return Array.isArray(rows) ? rows[0] : rows;
+  }
+  if (!payload.user_id && _session?.user?.id) payload.user_id = _session.user.id;
+  const rows = await sbRest("comissoes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify(payload)
+  });
+  return Array.isArray(rows) ? rows[0] : rows;
+}
+
+export async function cloudDeleteComissao(id) {
+  await sbRest(`comissoes?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+  return { ok: true };
+}
+
+export async function cloudListAtividades() {
+  const rows = await sbRest("atividades?select=*&order=ordem.asc,criado_em.desc");
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function cloudSaveAtividade(item) {
+  const payload = {
+    projeto_id: item.projeto_id || null,
+    cliente: String(item.cliente || "").trim(),
+    titulo: String(item.titulo || "").trim(),
+    status: item.status || "a_fazer",
+    prioridade: item.prioridade || "media",
+    prazo: item.prazo || null,
+    responsavel: String(item.responsavel || "").trim(),
+    observacoes: String(item.observacoes || ""),
+    ordem: Number(item.ordem || 0),
+    atualizado_em: new Date().toISOString()
+  };
+  if (item.id) {
+    const rows = await sbRest(`atividades?id=eq.${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify(payload)
+    });
+    return Array.isArray(rows) ? rows[0] : rows;
+  }
+  if (_session?.user?.id) payload.criado_por = _session.user.id;
+  const rows = await sbRest("atividades", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify(payload)
+  });
+  return Array.isArray(rows) ? rows[0] : rows;
+}
+
+export async function cloudDeleteAtividade(id) {
+  await sbRest(`atividades?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+  return { ok: true };
+}

@@ -5,6 +5,7 @@ import { escapeHtml, iconSvg, round2, uid } from "./utils.js";
 import { openConfirmModal } from "./ui.js";
 import { renderApresentacao } from "./apresentacao.js";
 import { renderClientesHome } from "./clientes.js";
+import { renderAtividades, renderComissoes } from "./gestao.js";
 import {
   cloudListMembros,
   cloudListConvites,
@@ -3123,8 +3124,10 @@ function initTabelaPrecosModal() {
 // =============================================================================
 
 export function setActiveTab(tab) {
-  let targetTab = (tab === "clientes" || tab === "orcamento" || tab === "contrato" || tab === "apresentacao") ? tab : "detalhamento";
-  if ((state.serverMode || state.cloudMode) && !state.hasProject && targetTab !== "clientes") {
+  const validTabs = new Set(["clientes", "orcamento", "contrato", "apresentacao", "detalhamento", "atividades", "comissoes"]);
+  let targetTab = validTabs.has(tab) ? tab : "detalhamento";
+  const semProjetoOk = targetTab === "clientes" || targetTab === "atividades" || targetTab === "comissoes";
+  if ((state.serverMode || state.cloudMode) && !state.hasProject && !semProjetoOk) {
     emit("toast", { msg: "Abra ou crie um cliente primeiro.", type: "warn" });
     targetTab = "clientes";
   }
@@ -3135,6 +3138,8 @@ export function setActiveTab(tab) {
   const vOrc = document.getElementById("view-orcamento");
   const vCon = document.getElementById("view-contrato");
   const vAp = document.getElementById("view-apresentacao");
+  const vAtiv = document.getElementById("view-atividades");
+  const vCom = document.getElementById("view-comissoes");
   const btnExp = document.getElementById("btn-exportar-pdf");
   const topTitle = document.getElementById("topbar-title");
 
@@ -3145,6 +3150,8 @@ export function setActiveTab(tab) {
   vOrc?.classList.toggle("hidden", state.activeTab !== "orcamento");
   vCon?.classList.toggle("hidden", state.activeTab !== "contrato");
   vAp?.classList.toggle("hidden", state.activeTab !== "apresentacao");
+  vAtiv?.classList.toggle("hidden", state.activeTab !== "atividades");
+  vCom?.classList.toggle("hidden", state.activeTab !== "comissoes");
   if (btnExp) btnExp.style.display = isDet ? "" : "none";
 
   const titles = {
@@ -3152,17 +3159,22 @@ export function setActiveTab(tab) {
     detalhamento: "Detalhamento",
     orcamento: "Orçamento",
     contrato: "Contrato",
-    apresentacao: "Apresentação"
+    apresentacao: "Apresentação",
+    atividades: "Atividades",
+    comissoes: "Controle de Comissões"
   };
   if (topTitle) topTitle.textContent = titles[state.activeTab] || "Detalhamento";
 
   document.querySelectorAll(".nav-item[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === state.activeTab));
   document.getElementById("btn-meus-clientes")?.classList.toggle("active", state.activeTab === "clientes");
+  emit("statusChanged");
 
   if (state.activeTab === "clientes") renderClientesHome();
   else if (state.activeTab === "orcamento") renderOrcamento();
   else if (state.activeTab === "contrato") renderContrato();
   else if (state.activeTab === "apresentacao") renderApresentacao();
+  else if (state.activeTab === "atividades") renderAtividades();
+  else if (state.activeTab === "comissoes") renderComissoes();
 }
 
 export async function initDocumentos() {

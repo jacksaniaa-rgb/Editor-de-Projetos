@@ -16,6 +16,7 @@ import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, s
 import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
 import { abrirModalImportarPromob, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
 import { cloudSignIn, cloudSignUp, cloudSignOut, cloudCheckMembership } from "./cloud.js";
+import { refreshGestaoBadges } from "./gestao.js";
 
 function renderAll() {
   renderStage();
@@ -455,6 +456,7 @@ async function init() {
   if (authScreen) authScreen.style.display = "none";
 
   await initDocumentos();
+  refreshGestaoBadges();
 
   if (loadRes === "home") {
     state.undoStack = [];

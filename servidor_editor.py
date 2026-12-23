@@ -37,6 +37,92 @@ STATIC_DIR = (APP_DIR / "static").resolve()
 HTML_PATH = APP_DIR / "editor_detalhamento.html"
 LAST_PROJECT_FILE = APP_DIR / "ultimo_projeto.txt"
 RECENT_PROJECTS_FILE = APP_DIR / "projetos_recentes.json"
+COMISSOES_LOCAL_FILE = APP_DIR / "comissoes_local.json"
+ATIVIDADES_LOCAL_FILE = APP_DIR / "atividades_local.json"
+
+DEFAULT_EMPRESAS_COMISSAO = [
+    "DF Móveis Planejado",
+    "Studio G Móveis Planejado",
+    "Marcenaria Detalhe",
+    "Wendy-Projetos",
+    "Serviço de Design-Jack",
+]
+
+
+def _seed_comissoes_dezembro() -> list[dict]:
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return [
+        {
+            "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "studioplano-com-2026-12-lazaro")),
+            "user_id": "10ae4274-48c4-49a3-a0e8-ae6bc3b23896",
+            "vendedor_nome": "Jacksania",
+            "projeto_id": None,
+            "data_venda": "01/12/2026",
+            "ano_venda": 2026,
+            "mes_venda": 12,
+            "ano_recebimento": 2027,
+            "mes_recebimento": 1,
+            "cliente": "Lazaro e Leticia",
+            "empresa": "DF Móveis Planejado",
+            "valor_pedido": 116000.00,
+            "percentual": 2.50,
+            "valor_comissao": 2900.00,
+            "status": "a_receber",
+            "observacoes": "Importado da planilha 2026 (Dezembro)",
+            "criado_em": now_iso,
+            "atualizado_em": now_iso,
+        },
+        {
+            "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "studioplano-com-2026-12-pronto-odonto")),
+            "user_id": "10ae4274-48c4-49a3-a0e8-ae6bc3b23896",
+            "vendedor_nome": "Jacksania",
+            "projeto_id": None,
+            "data_venda": "01/12/2026",
+            "ano_venda": 2026,
+            "mes_venda": 12,
+            "ano_recebimento": 2027,
+            "mes_recebimento": 1,
+            "cliente": "pronto odonto",
+            "empresa": "DF Móveis Planejado",
+            "valor_pedido": 17500.00,
+            "percentual": 2.00,
+            "valor_comissao": 350.00,
+            "status": "a_receber",
+            "observacoes": "Importado da planilha 2026 (Dezembro)",
+            "criado_em": now_iso,
+            "atualizado_em": now_iso,
+        },
+    ]
+
+
+def _carregar_comissoes_local() -> list[dict]:
+    if not COMISSOES_LOCAL_FILE.exists():
+        seed = _seed_comissoes_dezembro()
+        COMISSOES_LOCAL_FILE.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+        return seed
+    try:
+        data = json.loads(COMISSOES_LOCAL_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _salvar_comissoes_local(items: list[dict]) -> None:
+    COMISSOES_LOCAL_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _carregar_atividades_local() -> list[dict]:
+    if not ATIVIDADES_LOCAL_FILE.exists():
+        return []
+    try:
+        data = json.loads(ATIVIDADES_LOCAL_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _salvar_atividades_local(items: list[dict]) -> None:
+    ATIVIDADES_LOCAL_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
 PDF_JOBS_LOCK = threading.Lock()
 PDF_JOBS: dict[str, dict] = {}
@@ -864,12 +950,26 @@ class EditorHandler(BaseHTTPRequestHandler):
             pasta_drive = (cfg.get("drive", {}) or {}).get("pastaBase", "").strip()
             drive_existe = bool(pasta_drive and os.path.isdir(pasta_drive))
             drive_pai_existe = bool(pasta_drive and os.path.isdir(os.path.dirname(pasta_drive)))
+            if not isinstance(cfg.get("empresasComissao"), list) or not cfg.get("empresasComissao"):
+                cfg["empresasComissao"] = list(DEFAULT_EMPRESAS_COMISSAO)
             self._send_json({
                 "ok": True,
                 "config": cfg,
                 "driveExiste": drive_existe,
                 "drivePaiExiste": drive_pai_existe,
             })
+            return
+
+        if parsed.path == "/api/comissoes":
+            with STATE.lock:
+                items = _carregar_comissoes_local()
+            self._send_json({"ok": True, "items": items})
+            return
+
+        if parsed.path == "/api/atividades":
+            with STATE.lock:
+                items = _carregar_atividades_local()
+            self._send_json({"ok": True, "items": items})
             return
 
         if parsed.path == "/api/download-arquivo":
@@ -1148,6 +1248,120 @@ class EditorHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 remover_projeto_recente(str(body.get("path") or ""))
                 self._send_json({"ok": True, "projetos": carregar_projetos_recentes()})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/comissoes/salvar":
+            try:
+                body = self._read_json_body()
+                raw = body.get("item", body) or {}
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                item_id = str(raw.get("id") or "").strip() or str(uuid.uuid4())
+                val_ped = round(float(raw.get("valor_pedido") or 0), 2)
+                pct = round(float(raw.get("percentual") or 0), 2)
+                val_com = round(val_ped * pct / 100.0, 2)
+                ano_v = int(raw.get("ano_venda") or datetime.date.today().year)
+                mes_v = max(1, min(12, int(raw.get("mes_venda") or datetime.date.today().month)))
+                default_ano_r = ano_v + 1 if mes_v == 12 else ano_v
+                default_mes_r = 1 if mes_v == 12 else mes_v + 1
+                ano_r = int(raw.get("ano_recebimento") or default_ano_r)
+                mes_r = max(1, min(12, int(raw.get("mes_recebimento") or default_mes_r)))
+                with STATE.lock:
+                    items = _carregar_comissoes_local()
+                    idx = next((i for i, x in enumerate(items) if str(x.get("id")) == item_id), -1)
+                    prev = items[idx] if idx >= 0 else {}
+                    reg = {
+                        "id": item_id,
+                        "user_id": str(raw.get("user_id") or prev.get("user_id") or "10ae4274-48c4-49a3-a0e8-ae6bc3b23896"),
+                        "vendedor_nome": str(raw.get("vendedor_nome") or prev.get("vendedor_nome") or "Jacksania"),
+                        "projeto_id": raw.get("projeto_id") or None,
+                        "data_venda": str(raw.get("data_venda") or ""),
+                        "ano_venda": ano_v,
+                        "mes_venda": mes_v,
+                        "ano_recebimento": ano_r,
+                        "mes_recebimento": mes_r,
+                        "cliente": str(raw.get("cliente") or "").strip(),
+                        "empresa": str(raw.get("empresa") or "DF Móveis Planejado").strip(),
+                        "valor_pedido": val_ped,
+                        "percentual": pct,
+                        "valor_comissao": val_com,
+                        "status": "recebida" if raw.get("status") == "recebida" else "a_receber",
+                        "observacoes": str(raw.get("observacoes") or ""),
+                        "criado_em": prev.get("criado_em") or now_iso,
+                        "atualizado_em": now_iso,
+                    }
+                    if idx >= 0:
+                        items[idx] = reg
+                    else:
+                        items.insert(0, reg)
+                    _salvar_comissoes_local(items)
+                self._send_json({"ok": True, "item": reg})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/comissoes/excluir":
+            try:
+                body = self._read_json_body()
+                item_id = str(body.get("id") or "").strip()
+                with STATE.lock:
+                    items = [x for x in _carregar_comissoes_local() if str(x.get("id")) != item_id]
+                    _salvar_comissoes_local(items)
+                self._send_json({"ok": True})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/atividades/salvar":
+            try:
+                body = self._read_json_body()
+                raw = body.get("item", body) or {}
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                item_id = str(raw.get("id") or "").strip() or str(uuid.uuid4())
+                status_val = str(raw.get("status") or "a_fazer")
+                if status_val not in ("a_fazer", "fazendo", "aguardando", "urgente", "concluido"):
+                    status_val = "a_fazer"
+                prio_val = str(raw.get("prioridade") or "media")
+                if prio_val not in ("baixa", "media", "alta"):
+                    prio_val = "media"
+                with STATE.lock:
+                    items = _carregar_atividades_local()
+                    idx = next((i for i, x in enumerate(items) if str(x.get("id")) == item_id), -1)
+                    prev = items[idx] if idx >= 0 else {}
+                    reg = {
+                        "id": item_id,
+                        "projeto_id": raw.get("projeto_id") or None,
+                        "cliente": str(raw.get("cliente") or "").strip(),
+                        "titulo": str(raw.get("titulo") or "").strip(),
+                        "status": status_val,
+                        "prioridade": prio_val,
+                        "prazo": str(raw.get("prazo") or "").strip() or None,
+                        "responsavel": str(raw.get("responsavel") or "").strip(),
+                        "observacoes": str(raw.get("observacoes") or ""),
+                        "ordem": int(raw.get("ordem") or prev.get("ordem") or 0),
+                        "criado_por": prev.get("criado_por") or None,
+                        "criado_em": prev.get("criado_em") or now_iso,
+                        "atualizado_em": now_iso,
+                    }
+                    if idx >= 0:
+                        items[idx] = reg
+                    else:
+                        items.insert(0, reg)
+                    _salvar_atividades_local(items)
+                self._send_json({"ok": True, "item": reg})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/atividades/excluir":
+            try:
+                body = self._read_json_body()
+                item_id = str(body.get("id") or "").strip()
+                with STATE.lock:
+                    items = [x for x in _carregar_atividades_local() if str(x.get("id")) != item_id]
+                    _salvar_atividades_local(items)
+                self._send_json({"ok": True})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
             return

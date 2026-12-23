@@ -15,6 +15,13 @@ import {
   cloudUploadFile,
   cloudPreloadSignedUrls,
   cloudResolveStorageUrl,
+  cloudListComissoes,
+  cloudSaveComissao,
+  cloudDeleteComissao,
+  cloudListAtividades,
+  cloudSaveAtividade,
+  cloudDeleteAtividade,
+  cloudListProjetosComValores,
   triggerBlobDownload,
   extractFilenameFromHeader
 } from "./cloud.js";
@@ -585,4 +592,172 @@ export async function testarIaAPI(apiKey, modelo) {
     body: JSON.stringify({ apiKey, modelo })
   });
   return resp.json();
+}
+
+// =============================================================================
+// Gestão: Comissões & Atividades (Nuvem / Local / Fallback offline)
+// =============================================================================
+
+const LS_COMISSOES = "ed_comissoes_offline";
+const LS_ATIVIDADES = "ed_atividades_offline";
+
+function readLS(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLS(key, arr) {
+  try { localStorage.setItem(key, JSON.stringify(arr)); } catch { /* ignore */ }
+}
+
+export async function listarComissoesAPI() {
+  if (state.cloudMode) return cloudListComissoes();
+  if (state.serverMode) {
+    const resp = await fetch("/api/comissoes");
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao carregar comissões.");
+    return j.items || [];
+  }
+  return readLS(LS_COMISSOES);
+}
+
+export async function salvarComissaoAPI(item) {
+  if (state.cloudMode) return cloudSaveComissao(item);
+  if (state.serverMode) {
+    const resp = await fetch("/api/comissoes/salvar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item })
+    });
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao salvar comissão.");
+    return j.item;
+  }
+  const items = readLS(LS_COMISSOES);
+  const id = item.id || `com_${Date.now().toString(36)}`;
+  const reg = { ...item, id, valor_comissao: Math.round(Number(item.valor_pedido || 0) * Number(item.percentual || 0)) / 100 };
+  const idx = items.findIndex(x => x.id === id);
+  if (idx >= 0) items[idx] = reg;
+  else items.unshift(reg);
+  writeLS(LS_COMISSOES, items);
+  return reg;
+}
+
+export async function excluirComissaoAPI(id) {
+  if (state.cloudMode) return cloudDeleteComissao(id);
+  if (state.serverMode) {
+    const resp = await fetch("/api/comissoes/excluir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id })
+    });
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao excluir comissão.");
+    return j;
+  }
+  writeLS(LS_COMISSOES, readLS(LS_COMISSOES).filter(x => x.id !== id));
+  return { ok: true };
+}
+
+export async function listarAtividadesAPI() {
+  if (state.cloudMode) return cloudListAtividades();
+  if (state.serverMode) {
+    const resp = await fetch("/api/atividades");
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao carregar atividades.");
+    return j.items || [];
+  }
+  return readLS(LS_ATIVIDADES);
+}
+
+export async function salvarAtividadeAPI(item) {
+  if (state.cloudMode) return cloudSaveAtividade(item);
+  if (state.serverMode) {
+    const resp = await fetch("/api/atividades/salvar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item })
+    });
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao salvar atividade.");
+    return j.item;
+  }
+  const items = readLS(LS_ATIVIDADES);
+  const id = item.id || `ativ_${Date.now().toString(36)}`;
+  const reg = { ...item, id };
+  const idx = items.findIndex(x => x.id === id);
+  if (idx >= 0) items[idx] = reg;
+  else items.unshift(reg);
+  writeLS(LS_ATIVIDADES, items);
+  return reg;
+}
+
+export async function excluirAtividadeAPI(id) {
+  if (state.cloudMode) return cloudDeleteAtividade(id);
+  if (state.serverMode) {
+    const resp = await fetch("/api/atividades/excluir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id })
+    });
+    const j = await resp.json();
+    if (!j.ok) throw new Error(j.error || "Erro ao excluir atividade.");
+    return j;
+  }
+  writeLS(LS_ATIVIDADES, readLS(LS_ATIVIDADES).filter(x => x.id !== id));
+  return { ok: true };
+}
+
+export async function listarProjetosComValoresAPI() {
+  if (state.cloudMode) return cloudListProjetosComValores();
+  if (state.serverMode) {
+    const rec = await listarProjetosRecentesAPI();
+    const list = (rec && rec.ok && Array.isArray(rec.projetos)) ? rec.projetos : [];
+    const out = [];
+    for (const p of list) {
+      if (!p.existe) continue;
+      try {
+        const det = await abrirProjetoPorCaminhoAPI(p.path);
+        if (det && det.ok && det.projeto) {
+          const d = det.projeto;
+          const orc = d.orcamento || {};
+          const con = d.contrato || {};
+          const somaOrc = (orc.itens || []).reduce((acc, it) => acc + (Number(it.valor) || 0), 0);
+          const valFinal = Number(con.valorFinal || 0) || somaOrc;
+          out.push({
+            id: p.path,
+            projetoId: d.id || null,
+            cliente: String(con.nome || orc.cliente || d.cliente || p.cliente || "Cliente").trim(),
+            valorPedido: Math.round(valFinal * 100) / 100,
+            valorOrcamento: Math.round(somaOrc * 100) / 100,
+            dataFechamento: con.dataFechamento || orc.data || "",
+            atualizadoEm: p.atualizadoEm || ""
+          });
+        }
+      } catch { /* ignore unreadable project */ }
+    }
+    return out;
+  }
+  if (state.hasProject && state.projeto) {
+    const d = state.projeto;
+    const orc = d.orcamento || {};
+    const con = d.contrato || {};
+    const somaOrc = (orc.itens || []).reduce((acc, it) => acc + (Number(it.valor) || 0), 0);
+    const valFinal = Number(con.valorFinal || 0) || somaOrc;
+    return [{
+      id: d.id || "",
+      projetoId: null,
+      cliente: String(con.nome || orc.cliente || d.cliente || "Cliente").trim(),
+      valorPedido: Math.round(valFinal * 100) / 100,
+      valorOrcamento: Math.round(somaOrc * 100) / 100,
+      dataFechamento: con.dataFechamento || orc.data || "",
+      atualizadoEm: ""
+    }];
+  }
+  return [];
 }
