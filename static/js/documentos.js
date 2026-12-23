@@ -3160,7 +3160,7 @@ export function setActiveTab(tab) {
     orcamento: "Orçamento",
     contrato: "Contrato",
     apresentacao: "Apresentação",
-    atividades: "Pendências",
+    atividades: "Gerenciar Projetos",
     comissoes: "Controle de Comissões"
   };
   if (topTitle) topTitle.textContent = titles[state.activeTab] || "Detalhamento";

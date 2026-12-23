@@ -1295,8 +1295,8 @@ export async function renderAtividades(forceReload = false) {
     <div class="doc-page-container">
       <section class="page-hero">
         <div class="hero-copy">
-          <div class="hero-eyebrow">GESTÃO DE PROJETOS • PENDÊNCIAS</div>
-          <h1 class="hero-title">Pendências</h1>
+          <div class="hero-eyebrow">GESTÃO • ACOMPANHAMENTO DE CLIENTES</div>
+          <h1 class="hero-title">Gerenciar Projetos</h1>
           <p class="hero-sub">Acompanhe tudo o que precisa ser feito para cada cliente — clique nas pílulas coloridas para atualizar status e prioridade em 1 toque.</p>
         </div>
       </section>
