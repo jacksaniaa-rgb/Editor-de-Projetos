@@ -11,6 +11,29 @@ import {
   uploadOrInlineAsset
 } from "./api.js";
 import { mostrarResultadoDocumentoModal } from "./documentos.js";
+import { cloudPreloadSignedUrls } from "./cloud.js";
+
+function isLocalPendingSrc(src) {
+  const s = String(src || "").trim();
+  return Boolean(s) && !/^(storage:\/\/|data:|blob:|https?:)/i.test(s);
+}
+
+function baseFileName(src) {
+  return String(src || "").split(/[\\/]/).pop().trim().toLowerCase();
+}
+
+function countPendingCloudImagesAp() {
+  const pending = new Set();
+  const pags = state.projeto?.apresentacao?.paginas || [];
+  for (const pg of pags) {
+    for (const b of (pg.blocos || [])) {
+      if (b.tipo === "imagem" && isLocalPendingSrc(b.src)) {
+        pending.add(baseFileName(b.src));
+      }
+    }
+  }
+  return pending.size;
+}
 
 const AP_W = 1920;
 const AP_H = 1080;
@@ -897,6 +920,11 @@ export async function renderApresentacao() {
               <button type="button" class="btn-outline btn-xs" id="ap-sel-all">Todas</button>
               <button type="button" class="btn-outline btn-xs" id="ap-sel-none">Nenhuma</button>
             </div>
+            ${state.cloudMode && countPendingCloudImagesAp() > 0 ? `
+            <div style="display:flex;">
+              <button type="button" class="btn-primary btn-xs" id="ap-btn-sync-cloud-imgs" style="width:100%;justify-content:center;" title="Selecione as imagens da pasta local (Ctrl+A) para vincular automaticamente aos slides pelo nome do arquivo">Enviar fotos p/ nuvem (${countPendingCloudImagesAp()})</button>
+              <input type="file" id="file-ap-sync-cloud" accept="image/png,image/jpeg,image/webp" multiple style="display:none">
+            </div>` : ""}
             <div id="ap-folder-import-row" style="display:${state.cloudMode ? "none" : "flex"};flex-direction:column;gap:5px;">
               <div style="display:flex;gap:4px;align-items:center;">
                 <select id="ap-folder-sel" style="flex:1;font-size:12px;padding:5px 7px;min-width:0;">
@@ -1145,6 +1173,72 @@ export async function renderApresentacao() {
     touchAp(); renderSlidesList();
   });
   document.getElementById("ap-import-imgs")?.addEventListener("click", () => document.getElementById("file-ap-imgs")?.click());
+  const btnSyncCloud = document.getElementById("ap-btn-sync-cloud-imgs");
+  const inpSyncCloud = document.getElementById("file-ap-sync-cloud");
+  if (btnSyncCloud && inpSyncCloud) {
+    btnSyncCloud.addEventListener("click", () => inpSyncCloud.click());
+    inpSyncCloud.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!files.length) return;
+      const byName = new Map();
+      files.forEach(f => byName.set(String(f.name || "").trim().toLowerCase(), f));
+
+      const needed = new Set();
+      (state.projeto.apresentacao?.paginas || []).forEach(pg => {
+        (pg.blocos || []).forEach(b => {
+          if (b.tipo === "imagem" && isLocalPendingSrc(b.src)) {
+            const bn = baseFileName(b.src);
+            if (byName.has(bn)) needed.add(bn);
+          }
+        });
+      });
+
+      if (!needed.size) {
+        emit("toast", { msg: "Nenhuma imagem selecionada corresponde aos nomes dos slides pendentes.", type: "warn" });
+        return;
+      }
+
+      btnSyncCloud.disabled = true;
+      const targets = Array.from(needed);
+      const uploaded = new Map();
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          const bn = targets[i];
+          btnSyncCloud.textContent = `Enviando ${i + 1}/${targets.length}...`;
+          const asset = await uploadOrInlineAsset(byName.get(bn));
+          if (asset?.src) uploaded.set(bn, asset.src);
+        }
+
+        let linkedBlocks = 0;
+        (state.projeto.apresentacao?.paginas || []).forEach(pg => {
+          (pg.blocos || []).forEach(b => {
+            if (b.tipo === "imagem" && isLocalPendingSrc(b.src)) {
+              const bn = baseFileName(b.src);
+              if (uploaded.has(bn)) {
+                b.src = uploaded.get(bn);
+                linkedBlocks += 1;
+              }
+            }
+          });
+        });
+
+        await cloudPreloadSignedUrls(state.projeto, state.config);
+        touchAp();
+        const rest = countPendingCloudImagesAp();
+        renderApresentacao();
+        emit("toast", {
+          msg: rest > 0
+            ? `${uploaded.size} foto(s) enviada(s) (${linkedBlocks} bloco(s) vinculado(s)). Faltam ${rest}.`
+            : `Todas as ${uploaded.size} foto(s) enviadas e vinculadas na nuvem!`,
+          type: rest > 0 ? "warn" : "ok"
+        });
+      } catch (err) {
+        btnSyncCloud.disabled = false;
+        emit("toast", { msg: "Erro ao enviar fotos: " + err.message, type: "err" });
+      }
+    });
+  }
 
   const importarPastaRenders = (modo) => {
     const pastaNome = document.getElementById("ap-folder-sel")?.value;

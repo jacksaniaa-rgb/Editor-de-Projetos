@@ -6,7 +6,7 @@ import { checkServerAndLoad, uploadOrInlineAsset, makeFitForAsset, salvarProjeto
 import { duplicarSelecionado, excluirSelecionado, copiarSelecionado, colarClipboard } from "./cotas.js";
 import { updateCarimboProp, updateCarimboStyle, updateLogoBg, aplicarObsEmLote, aplicarClienteEmTodas, aplicarEstiloCarimboEmTodas } from "./carimbo.js";
 import { buildPranchaSvgContent, renderStage, setupStageInteractions, setMode, applyZoom, adjustZoom, fitZoom, setZoom100 } from "./canvas.js";
-import { renderSidebar, selecionarTodas, selecionarSomenteAmbiente, syncOnlyMarkedState, irParaPrancha, duplicarPrancha, novaPrancha, excluirPrancha } from "./pranchas.js";
+import { renderSidebar, selecionarTodas, selecionarSomenteAmbiente, syncOnlyMarkedState, syncPrintsToCloud, irParaPrancha, duplicarPrancha, novaPrancha, excluirPrancha } from "./pranchas.js";
 import {
   applyTheme, injectStaticIcons, initNavShell, initSidebarControls, initAccordions, openAccordionSection,
   initTipPopover, bindScrubLabels, updateHeaderAndStatusBar, updateCursorStatus,
@@ -97,6 +97,14 @@ function wireToolbarAndInputs() {
     state.onlyMarked = !state.onlyMarked;
     renderSidebar();
   };
+  document.getElementById("btn-det-sync-cloud-imgs")?.addEventListener("click", () => {
+    document.getElementById("file-det-sync-cloud")?.click();
+  });
+  document.getElementById("file-det-sync-cloud")?.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length) await syncPrintsToCloud(files);
+  });
   document.getElementById("inp-search-sheet").oninput = (e) => {
     state.searchQuery = e.target.value || "";
     renderSidebar();

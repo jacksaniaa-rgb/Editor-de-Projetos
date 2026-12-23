@@ -5,7 +5,111 @@ import {
   ensureActivePranchaIsMarked, pushUndo, setDirty, savePref
 } from "./estado.js";
 import { PRINT_ZONE, uid, iconSvg } from "./utils.js";
-import { resolveThumbUrl, salvarProjetoSilencioso } from "./api.js";
+import { resolveThumbUrl, salvarProjetoSilencioso, uploadOrInlineAsset } from "./api.js";
+import { cloudPreloadSignedUrls } from "./cloud.js";
+
+function isLocalPendingSrc(src) {
+  const s = String(src || "").trim();
+  return Boolean(s) && !/^(storage:\/\/|data:|blob:|https?:)/i.test(s);
+}
+
+function baseFileName(src) {
+  return String(src || "").split(/[\\/]/).pop().trim().toLowerCase();
+}
+
+export function updateCloudSyncPrintsBtn() {
+  const row = document.getElementById("det-sync-cloud-row");
+  const btn = document.getElementById("btn-det-sync-cloud-imgs");
+  if (!row || !btn) return;
+  if (!state.cloudMode) {
+    row.style.display = "none";
+    return;
+  }
+  const pending = new Set();
+  (state.projeto.pranchas || []).forEach(p => {
+    const f = p?.fundo;
+    if (f && isLocalPendingSrc(f.src)) {
+      const bn = baseFileName(f.nome || f.src);
+      if (bn) pending.add(bn);
+    }
+  });
+  if (pending.size > 0) {
+    row.style.display = "";
+    btn.disabled = false;
+    btn.textContent = `Enviar prints p/ nuvem (${pending.size})`;
+  } else {
+    row.style.display = "none";
+  }
+}
+
+export async function syncPrintsToCloud(files) {
+  if (!state.cloudMode || !Array.isArray(files) || !files.length) return;
+  const btn = document.getElementById("btn-det-sync-cloud-imgs");
+  const byName = new Map();
+  files.forEach(f => byName.set(String(f.name || "").trim().toLowerCase(), f));
+
+  const needed = new Set();
+  (state.projeto.pranchas || []).forEach(p => {
+    const f = p?.fundo;
+    if (f && isLocalPendingSrc(f.src)) {
+      const bn = baseFileName(f.nome || f.src);
+      if (bn && byName.has(bn)) needed.add(bn);
+    }
+  });
+
+  if (!needed.size) {
+    emit("toast", { msg: "Nenhum print selecionado corresponde aos nomes das pranchas pendentes.", type: "warn" });
+    return;
+  }
+
+  const targets = Array.from(needed);
+  const uploaded = new Map();
+  if (btn) btn.disabled = true;
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const bn = targets[i];
+      if (btn) btn.textContent = `Enviando ${i + 1}/${targets.length}...`;
+      const asset = await uploadOrInlineAsset(byName.get(bn));
+      if (asset?.src) uploaded.set(bn, asset.src);
+    }
+
+    let linkedCount = 0;
+    (state.projeto.pranchas || []).forEach(p => {
+      const f = p?.fundo;
+      if (f && isLocalPendingSrc(f.src)) {
+        const bn = baseFileName(f.nome || f.src);
+        if (uploaded.has(bn)) {
+          f.src = uploaded.get(bn);
+          linkedCount += 1;
+        }
+      }
+    });
+
+    await cloudPreloadSignedUrls(state.projeto, state.config);
+    setDirty(true);
+    salvarProjetoSilencioso();
+    emit("renderAll");
+
+    const rest = new Set();
+    (state.projeto.pranchas || []).forEach(p => {
+      const f = p?.fundo;
+      if (f && isLocalPendingSrc(f.src)) {
+        const bn = baseFileName(f.nome || f.src);
+        if (bn) rest.add(bn);
+      }
+    });
+    emit("toast", {
+      msg: rest.size > 0
+        ? `${uploaded.size} print(s) enviado(s) (${linkedCount} prancha(s) vinculada(s)). Faltam ${rest.size}.`
+        : `Todos os ${uploaded.size} print(s) enviados e vinculados na nuvem!`,
+      type: rest.size > 0 ? "warn" : "ok"
+    });
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    updateCloudSyncPrintsBtn();
+    emit("toast", { msg: "Erro ao enviar prints: " + err.message, type: "err" });
+  }
+}
 
 let draggedIdx = null;
 
@@ -116,6 +220,7 @@ export function updateSelectionCount() {
     btnFilter.classList.toggle("active", Boolean(state.onlyMarked));
   }
   updateOnlyEnvSelect();
+  updateCloudSyncPrintsBtn();
 }
 
 export function renderSidebar() {
