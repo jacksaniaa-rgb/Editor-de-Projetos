@@ -2562,6 +2562,46 @@ label.fld {
   .ap-fs-btn { padding: 6px 8px; }
 }
 
+/* Caixa rápida Colar do WhatsApp na aba Contrato */
+.con-whats-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+.con-whats-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.con-whats-box textarea {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.con-whats-box textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.con-whats-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }
 @media print {

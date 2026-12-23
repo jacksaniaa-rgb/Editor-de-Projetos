@@ -94,6 +94,255 @@ export function maskData(v) {
   return `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}`;
 }
 
+const BR_UFS = new Set([
+  "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG",
+  "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO"
+]);
+
+function _parseMoneyBrToken(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (!s) return 0;
+  const isMil = /\bmil\b/.test(s);
+  s = s.replace(/r\$\s*/g, "").replace(/\bmil\b/g, "").replace(/\s+/g, "");
+  if (!s) return 0;
+  if (s.includes(",") && s.includes(".")) {
+    s = s.replace(/\./g, "").replace(",", ".");
+  } else if (s.includes(",")) {
+    s = s.replace(",", ".");
+  } else if (/^\d{1,3}(?:\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, "");
+  }
+  const v = parseFloat(s);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return isMil && v < 1000 ? round2(v * 1000) : round2(v);
+}
+
+export function parseDadosWhatsAppContrato(rawText) {
+  const out = {
+    nome: "",
+    cpf: "",
+    rg: "",
+    endereco: "",
+    cidade: "",
+    uf: "",
+    cep: "",
+    celular: "",
+    dataNascimento: "",
+    email: "",
+    prazoEntrega: "",
+    parcelas: []
+  };
+  const lines = String(rawText || "")
+    .split(/\r?\n/)
+    .map(ln => ln
+      .replace(/[*_~`]+/g, "")
+      .replace(/^[\s•\-\u2022\u25CF\u25AA\u2705\u2611\uD83D\uDCCD\uD83D\uDCDE\uD83D\uDC64\uD83C\uDFE0\uD83D\uDCB0\u27A1\uFE0F]+/u, "")
+      .replace(/\s+/g, " ")
+      .trim()
+    )
+    .filter(Boolean);
+
+  const bairroExtra = [];
+  const remaining = [];
+
+  for (const origLine of lines) {
+    let ln = origLine;
+    let consumed = false;
+
+    // 1) E-mail
+    const mEmail = ln.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    if (mEmail && !out.email) {
+      out.email = mEmail[0].trim();
+      ln = ln.replace(mEmail[0], " ").replace(/^(?:e-?mail|mail)[:\s\-]*/i, "").trim();
+      if (!ln) continue;
+    }
+
+    // 2) CPF
+    const mCpfLbl = ln.match(/\bcpf[:\s\-]*([0-9.\-\s]{11,16})/i);
+    const mCpfStd = !mCpfLbl ? ln.match(/\b(\d{3}\.\d{3}\.\d{3}-\d{2})\b/) : null;
+    if ((mCpfLbl || mCpfStd) && !out.cpf) {
+      const digits = (mCpfLbl ? mCpfLbl[1] : mCpfStd[1]).replace(/\D/g, "");
+      if (digits.length === 11) {
+        out.cpf = maskCPF(digits);
+        consumed = true;
+        if (mCpfLbl) ln = ln.replace(mCpfLbl[0], " ").trim();
+        else ln = ln.replace(mCpfStd[0], " ").trim();
+        if (!ln) continue;
+      }
+    }
+
+    // 3) RG
+    const mRg = ln.match(/\brg[:\s\-]*([0-9A-Za-z.\-\/ ]{5,18})/i);
+    if (mRg && !out.rg) {
+      out.rg = mRg[1].trim();
+      consumed = true;
+      ln = ln.replace(mRg[0], " ").trim();
+      if (!ln) continue;
+    }
+
+    // 4) CEP (com rótulo, 00000-000 ou linha só com 8 dígitos)
+    const mCepLbl = ln.match(/\bcep[:\s\-]*(\d{5}-?\d{3}|\d{8})/i);
+    const mCepStd = !mCepLbl ? ln.match(/\b(\d{5}-\d{3})\b/) : null;
+    const mCepOnly = (!mCepLbl && !mCepStd) ? ln.match(/^(\d{8})$/) : null;
+    if ((mCepLbl || mCepStd || mCepOnly) && !out.cep) {
+      const cepRaw = (mCepLbl ? mCepLbl[1] : (mCepStd ? mCepStd[1] : mCepOnly[1])).replace(/\D/g, "");
+      if (cepRaw.length === 8) {
+        out.cep = maskCEP(cepRaw);
+        consumed = true;
+        const tok = mCepLbl ? mCepLbl[0] : (mCepStd ? mCepStd[0] : mCepOnly[0]);
+        ln = ln.replace(tok, " ").replace(/[\s,\-\/]+$/, "").trim();
+        if (!ln) continue;
+      }
+    }
+
+    // 5) Pagamento / Parcelas (ex.: "50.000 de entrada", "100.000 na entrega", "3x de 10.000")
+    const hasPayWord = /\b(entrada|sinal|entrega|montagem|parcela|parcelas|pix|cart[aã]o|cheque|boleto|financiamento|\d+\s*x\s*(?:de)?)\b/i.test(ln);
+    const hasMoney = /(?:r\$\s*)?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*mil\b/i.test(ln);
+    if (hasPayWord && hasMoney) {
+      const segments = ln.split(/\s*(?:\/|\+|;| e )\s*(?=(?:r\$\s*)?\d|\b(?:entrada|sinal|entrega|parcela|pix|cart[aã]o|cheque|boleto)\b)/i);
+      let addedAny = false;
+      for (const seg of segments) {
+        const sTrim = seg.trim();
+        if (!sTrim) continue;
+        const mNx = sTrim.match(/\b(\d{1,2})\s*(?:x|parcelas?)\s*(?:de\s*)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?(?:\s*mil)?)/i);
+        if (mNx) {
+          const n = Math.max(1, Math.min(36, parseInt(mNx[1], 10) || 1));
+          const v = _parseMoneyBrToken(mNx[2]);
+          if (v > 0) {
+            let cond = "PARCELADO";
+            if (/cart[aã]o/i.test(sTrim)) cond = "CARTÃO";
+            else if (/cheque/i.test(sTrim)) cond = "CHEQUE";
+            else if (/boleto/i.test(sTrim)) cond = "BOLETO";
+            else if (/pix/i.test(sTrim)) cond = "PIX";
+            for (let i = 0; i < n; i++) {
+              out.parcelas.push({ parc: String(out.parcelas.length + 1), banco: "", condicao: cond, cheque: "", vencimento: "", valor: v });
+            }
+            addedAny = true;
+            continue;
+          }
+        }
+        const mVal = sTrim.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*mil\b)/i);
+        if (mVal) {
+          const v = _parseMoneyBrToken(mVal[1]);
+          if (v > 0) {
+            let cond = "PARCELA";
+            if (/\b(entrada|sinal)\b/i.test(sTrim)) cond = "ENTRADA";
+            else if (/\b(entrega|montagem)\b/i.test(sTrim)) cond = "ENTREGA";
+            else if (/\bpix\b/i.test(sTrim)) cond = "PIX";
+            else if (/\bcart[aã]o\b/i.test(sTrim)) cond = "CARTÃO";
+            else if (/\bcheque\b/i.test(sTrim)) cond = "CHEQUE";
+            else if (/\bboleto\b/i.test(sTrim)) cond = "BOLETO";
+            const mVenc = sTrim.match(/\b(\d{2}\/\d{2}\/\d{4})\b/);
+            out.parcelas.push({
+              parc: String(out.parcelas.length + 1),
+              banco: "",
+              condicao: cond,
+              cheque: "",
+              vencimento: mVenc ? mVenc[1] : "",
+              valor: v
+            });
+            addedAny = true;
+          }
+        }
+      }
+      if (addedAny) continue;
+    }
+
+    // 6) Prazo de entrega ou Data de nascimento
+    const mData = ln.match(/\b(\d{2}\/\d{2}\/\d{4})\b/);
+    if (mData) {
+      if (/\b(prazo|entrega)\b/i.test(ln) && !out.prazoEntrega) {
+        out.prazoEntrega = `Até ${mData[1]}`;
+        continue;
+      }
+      if (/\b(nasc|nascimento|anivers)/i.test(ln) && !out.dataNascimento) {
+        out.dataNascimento = mData[1];
+        continue;
+      }
+      if (!out.dataNascimento && !/\b(venc|parcela|fechamento)\b/i.test(ln)) {
+        out.dataNascimento = mData[1];
+        consumed = true;
+        ln = ln.replace(mData[0], " ").trim();
+        if (!ln) continue;
+      }
+    }
+
+    // 7) Celular / Telefone
+    const mCelLbl = ln.match(/\b(?:cel|celular|tel|telefone|whats(?:app)?|zap|fone)[:\s\-]*([+\d()\s\-]{8,20})/i);
+    const mCelStd = !mCelLbl ? ln.match(/(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)9?\d{4}[-\s]?\d{4}\b/) : null;
+    if ((mCelLbl || mCelStd) && !out.celular) {
+      let digits = (mCelLbl ? mCelLbl[1] : mCelStd[0]).replace(/\D/g, "");
+      if (digits.startsWith("55") && digits.length >= 12) digits = digits.slice(2);
+      if (digits.length === 10 || digits.length === 11) {
+        out.celular = maskCelular(digits);
+        consumed = true;
+        ln = ln.replace(mCelLbl ? mCelLbl[0] : mCelStd[0], " ").trim();
+        if (!ln) continue;
+      }
+    }
+
+    // 8) Labels explícitos de Nome / Endereço / Bairro / Cidade / UF
+    const mNomeLbl = ln.match(/^(?:nome(?:\s+completo)?|cliente|contratante)[:\s\-]+(.+)$/i);
+    if (mNomeLbl && !out.nome) {
+      out.nome = mNomeLbl[1].trim();
+      continue;
+    }
+    const mEndLbl = ln.match(/^(?:end|endere[çc]o|logradouro|resid[êe]ncia)[:\s\-]+(.+)$/i);
+    if (mEndLbl && !out.endereco) {
+      out.endereco = mEndLbl[1].trim();
+      continue;
+    }
+    const mBairroLbl = ln.match(/^(?:bairro|complemento|condom[ií]nio|cond\.?)[:\s\-]+(.+)$/i);
+    if (mBairroLbl) {
+      bairroExtra.push(mBairroLbl[1].trim());
+      continue;
+    }
+    const mUfLbl = ln.match(/^(?:uf|estado)[:\s\-]+([A-Za-z]{2})$/i);
+    if (mUfLbl && BR_UFS.has(mUfLbl[1].toUpperCase())) {
+      out.uf = mUfLbl[1].toUpperCase();
+      continue;
+    }
+
+    // 9) Cidade + UF na mesma linha (ex.: "Rondonópolis MT", "Rondonópolis - MT", "Cidade: Cuiabá - MT")
+    const mCidUf = ln.match(/^(?:cidade[:\s\-]+)?([A-Za-zÀ-ÿ\s'.-]{2,40}?)[\s,\-\/]+([A-Za-z]{2})$/i);
+    if (mCidUf && BR_UFS.has(mCidUf[2].toUpperCase()) && !/\b(rua|av\.?|avenida|alameda|travessa|quadra|lote|n[°ºo]?)\b/i.test(mCidUf[1])) {
+      if (!out.cidade) out.cidade = mCidUf[1].trim().replace(/[\s,\-\/]+$/, "");
+      if (!out.uf) out.uf = mCidUf[2].toUpperCase();
+      continue;
+    }
+    const mCidLbl = ln.match(/^cidade[:\s\-]+(.+)$/i);
+    if (mCidLbl && !out.cidade) {
+      out.cidade = mCidLbl[1].trim();
+      continue;
+    }
+
+    // 10) Endereço por palavra-chave inicial
+    if (!out.endereco && /^(?:rua|r\.|av\.?|avenida|alameda|travessa|rodovia|estrada|quadra|qd\.?|lote|lt\.?|condom[ií]nio|cond\.?|residencial|setor|jardim|jd\.?)\b/i.test(ln)) {
+      out.endereco = ln;
+      continue;
+    }
+
+    if (!consumed && ln) remaining.push(ln);
+  }
+
+  // Anexar bairro/complemento ao endereço quando vier separado
+  if (bairroExtra.length) {
+    out.endereco = [out.endereco, ...bairroExtra].filter(Boolean).join(", ");
+  }
+
+  // Nome provável: primeira linha restante só com letras (pelo menos 2 palavras)
+  if (!out.nome) {
+    for (const r of remaining) {
+      if (!/\d/.test(r) && !/@/.test(r) && r.split(/\s+/).length >= 2 && r.length >= 5) {
+        out.nome = r;
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
 const UNIDADES = [
   "", "UM", "DOIS", "TRÊS", "QUATRO", "CINCO", "SEIS", "SETE", "OITO", "NOVE",
   "DEZ", "ONZE", "DOZE", "TREZE", "QUATORZE", "QUINZE", "DEZESSEIS", "DEZESSETE",
@@ -1427,7 +1676,21 @@ export function renderContrato() {
       <div class="doc-columns">
         <div class="doc-form-col">
           <div class="doc-card">
-            <div class="doc-card-head"><span>Pedido &amp; Dados do Cliente</span></div>
+            <div class="doc-card-head">
+              <span>Pedido &amp; Dados do Cliente</span>
+              <button type="button" class="btn-outline btn-xs" id="con-btn-toggle-whats" title="Cole uma mensagem do WhatsApp para preencher os campos automaticamente">${iconSvg("sparkles")}<span>Colar do WhatsApp</span></button>
+            </div>
+            <div id="con-whats-box" class="con-whats-box" style="display:none;">
+              <div class="con-whats-hint">Cole a mensagem do cliente (nome, CPF, endereço, cidade, CEP, celular, e-mail e até entrada/entrega) e clique em <b>Preencher campos</b>.</div>
+              <textarea id="con-whats-input" rows="4" placeholder="Ex.:&#10;Ani Francieli Moya Spiering&#10;CPF 692.092.191-04&#10;Rua Biguatinga n328 condomínio village do cerrado&#10;Rondonópolis MT 78731-619&#10;50.000 de entrada&#10;100.000 na entrega"></textarea>
+              <div class="con-whats-actions">
+                <button type="button" class="btn-outline btn-xs" id="con-whats-clip">Colar da área de transferência</button>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn-outline btn-xs" id="con-whats-cancel">Fechar</button>
+                  <button type="button" class="btn-primary btn-xs" id="con-whats-apply">Preencher campos</button>
+                </div>
+              </div>
+            </div>
             <div class="doc-grid-3">
               <label class="fld">
                 <span>Pedido nº</span>
@@ -1860,6 +2123,85 @@ export function renderContrato() {
   bindField("ext-t1", v => { con.extras.testemunha1 = v; });
   bindField("ext-t2", v => { con.extras.testemunha2 = v; });
   bindField("ext-foro", v => { con.extras.foro = v; });
+
+  // Colar do WhatsApp — preenchimento inteligente de cliente e parcelas
+  const whatsBox = document.getElementById("con-whats-box");
+  const whatsInp = document.getElementById("con-whats-input");
+  const applyParsedWhatsApp = (rawText) => {
+    const parsed = parseDadosWhatsAppContrato(rawText);
+    const filled = [];
+    const setIf = (key, domId, label, targetObj = con) => {
+      if (parsed[key]) {
+        targetObj[key] = parsed[key];
+        const el = document.getElementById(domId);
+        if (el) el.value = parsed[key];
+        filled.push(label);
+      }
+    };
+    setIf("nome", "con-nome", "Nome");
+    setIf("cpf", "con-cpf", "CPF");
+    setIf("rg", "ext-rg", "RG", con.extras);
+    setIf("endereco", "con-end", "Endereço");
+    setIf("cidade", "con-cidade", "Cidade");
+    setIf("uf", "con-uf", "UF");
+    setIf("cep", "con-cep", "CEP");
+    setIf("celular", "con-celular", "Celular");
+    setIf("dataNascimento", "con-nasc", "Nascimento");
+    setIf("email", "con-email", "E-mail");
+    setIf("prazoEntrega", "con-prazo", "Prazo");
+
+    if (parsed.parcelas.length > 0) {
+      con.parcelas = parsed.parcelas;
+      con.permitirDiferencaPagamento = false;
+      const soma = round2(parsed.parcelas.reduce((acc, p) => acc + parseNumBR(p.valor), 0));
+      if (soma > 0) {
+        const b = calcTotalContratoBruto();
+        con.valorFinal = soma;
+        con.descontoReais = round2(Math.max(0, b - soma));
+        con.descontoPercent = b > 0 ? round2((con.descontoReais / b) * 100) : 0;
+        refreshFinanceFields();
+      }
+      renderParcelas();
+      filled.push(`Pagamento (${parsed.parcelas.length} parcela(s) · ${formatarBRL(soma)})`);
+    }
+
+    if (!filled.length) {
+      emit("toast", { msg: "Não encontrei dados reconhecíveis nesse texto. Confira se colou a mensagem completa.", type: "warn" });
+      return;
+    }
+    updateContratoPreview();
+    touchProjeto();
+    if (whatsBox) whatsBox.style.display = "none";
+    if (whatsInp) whatsInp.value = "";
+    emit("toast", { msg: `Preenchido do WhatsApp: ${filled.join(", ")}.`, type: "ok" });
+  };
+
+  document.getElementById("con-btn-toggle-whats")?.addEventListener("click", () => {
+    if (!whatsBox) return;
+    const open = whatsBox.style.display !== "none";
+    whatsBox.style.display = open ? "none" : "flex";
+    if (!open) whatsInp?.focus();
+  });
+  document.getElementById("con-whats-cancel")?.addEventListener("click", () => {
+    if (whatsBox) whatsBox.style.display = "none";
+  });
+  document.getElementById("con-whats-apply")?.addEventListener("click", () => {
+    applyParsedWhatsApp(whatsInp?.value || "");
+  });
+  document.getElementById("con-whats-clip")?.addEventListener("click", async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (!txt || !txt.trim()) {
+        emit("toast", { msg: "A área de transferência está vazia.", type: "warn" });
+        return;
+      }
+      if (whatsInp) whatsInp.value = txt;
+      applyParsedWhatsApp(txt);
+    } catch {
+      emit("toast", { msg: "Permissão negada para ler a área de transferência — cole com Ctrl+V na caixa acima.", type: "warn" });
+      whatsInp?.focus();
+    }
+  });
 
   // Desconto / Valor Final bidirecional
   document.getElementById("con-desc-rs")?.addEventListener("input", (e) => {
