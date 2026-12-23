@@ -347,11 +347,9 @@ function openInlineBlockEditor(svg, slide, bl) {
 // Renderização do Palco SVG 16:9 (1920x1080)
 // =============================================================================
 
-function renderStageAp() {
-  const svg = document.getElementById("ap-stage-svg");
+function renderSlideIntoSvg(svg, slide, { interactive = true, idPrefix = "" } = {}) {
   if (!svg) return;
   svg.innerHTML = "";
-  const slide = getActiveSlide();
   const ap = state.projeto.apresentacao;
   const tema = ap?.tema || {};
 
@@ -359,11 +357,12 @@ function renderStageAp() {
 
   // Defs: pattern de marca d'água diagonal e clips de imagem
   const defs = elSvg("defs");
+  const wmPatId = `${idPrefix}ap-wm-pattern`;
   if (slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
     const wmTxt = String(tema.marcaDaguaTexto || "DF Móveis Planejados");
     const wmOp = Number(tema.marcaDaguaOpacidade ?? 0.14);
     const pat = elSvg("pattern", {
-      id: "ap-wm-pattern",
+      id: wmPatId,
       width: 520,
       height: 190,
       patternUnits: "userSpaceOnUse",
@@ -402,7 +401,7 @@ function renderStageAp() {
   if (slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
     svg.appendChild(elSvg("rect", {
       x: 0, y: 0, width: AP_W, height: AP_H,
-      fill: "url(#ap-wm-pattern)",
+      fill: `url(#${wmPatId})`,
       "pointer-events": "none"
     }));
   }
@@ -411,13 +410,13 @@ function renderStageAp() {
   (slide.blocos || []).forEach((bl) => {
     const grp = elSvg("g", {
       "data-block-id": bl.id,
-      "pointer-events": "all",
-      style: bl.travado ? "cursor:default;" : "cursor:move;"
+      "pointer-events": interactive ? "all" : "none",
+      style: interactive ? (bl.travado ? "cursor:default;" : "cursor:move;") : ""
     });
 
     if (bl.tipo === "imagem") {
       if (bl.src) {
-        const cpId = `clip_${bl.id}`;
+        const cpId = `${idPrefix}clip_${bl.id}`;
         const cp = elSvg("clipPath", { id: cpId });
         cp.appendChild(elSvg("rect", { x: bl.x, y: bl.y, width: bl.w, height: bl.h }));
         defs.appendChild(cp);
@@ -530,34 +529,180 @@ function renderStageAp() {
   });
 
   // Caixa de seleção e alças de redimensionamento
-  const sel = getSelectedBlock(slide);
-  if (sel) {
-    svg.appendChild(elSvg("rect", {
-      x: sel.x, y: sel.y, width: sel.w, height: sel.h,
-      fill: "none",
-      stroke: "#3B82F6",
-      "stroke-width": 4,
-      "stroke-dasharray": "12 8",
-      "pointer-events": "none"
-    }));
-    if (!sel.travado) {
-      const corners = [
-        ["nw", sel.x, sel.y],
-        ["ne", sel.x + sel.w, sel.y],
-        ["se", sel.x + sel.w, sel.y + sel.h],
-        ["sw", sel.x, sel.y + sel.h]
-      ];
-      corners.forEach(([dir, cx, cy]) => {
-        const hDot = elSvg("rect", {
-          "data-resize-dir": dir,
-          x: cx - 12, y: cy - 12, width: 24, height: 24, rx: 5,
-          fill: "#FFFFFF", stroke: "#B00A28", "stroke-width": 4,
-          style: `cursor:${dir}-resize;`
+  if (interactive) {
+    const sel = getSelectedBlock(slide);
+    if (sel) {
+      svg.appendChild(elSvg("rect", {
+        x: sel.x, y: sel.y, width: sel.w, height: sel.h,
+        fill: "none",
+        stroke: "#3B82F6",
+        "stroke-width": 4,
+        "stroke-dasharray": "12 8",
+        "pointer-events": "none"
+      }));
+      if (!sel.travado) {
+        const corners = [
+          ["nw", sel.x, sel.y],
+          ["ne", sel.x + sel.w, sel.y],
+          ["se", sel.x + sel.w, sel.y + sel.h],
+          ["sw", sel.x, sel.y + sel.h]
+        ];
+        corners.forEach(([dir, cx, cy]) => {
+          const hDot = elSvg("rect", {
+            "data-resize-dir": dir,
+            x: cx - 12, y: cy - 12, width: 24, height: 24, rx: 5,
+            fill: "#FFFFFF", stroke: "#B00A28", "stroke-width": 4,
+            style: `cursor:${dir}-resize;`
+          });
+          svg.appendChild(hDot);
         });
-        svg.appendChild(hDot);
-      });
+      }
     }
   }
+}
+
+function renderStageAp() {
+  const svg = document.getElementById("ap-stage-svg");
+  if (!svg) return;
+  renderSlideIntoSvg(svg, getActiveSlide(), { interactive: true, idPrefix: "" });
+}
+
+function abrirTelaCheiaApresentacao() {
+  ensureApresentacaoStructure();
+  const allPags = state.projeto.apresentacao?.paginas || [];
+  const slides = allPags.filter(p => p.incluirNoPdf !== false);
+  if (!slides.length) {
+    emit("toast", { msg: "Marque pelo menos 1 slide para visualizar.", type: "warn" });
+    return;
+  }
+
+  // Remover overlay anterior caso exista
+  document.getElementById("ap-fs-overlay")?.remove();
+
+  const curActive = getActiveSlide();
+  let curPos = Math.max(0, slides.indexOf(curActive));
+
+  const overlay = document.createElement("div");
+  overlay.id = "ap-fs-overlay";
+  overlay.className = "ap-fs-overlay";
+  overlay.tabIndex = -1;
+  overlay.innerHTML = `
+    <div class="ap-fs-stage">
+      <svg id="ap-fs-svg" class="ap-fs-svg" viewBox="0 0 1920 1080" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <button type="button" class="ap-fs-nav ap-fs-prev" id="ap-fs-prev" title="Slide anterior (←)" aria-label="Slide anterior">&#8249;</button>
+    <button type="button" class="ap-fs-nav ap-fs-next" id="ap-fs-next" title="Próximo slide (→)" aria-label="Próximo slide">&#8250;</button>
+    <div class="ap-fs-hud">
+      <span class="ap-fs-info" id="ap-fs-info">1 / ${slides.length}</span>
+      <span class="ap-fs-sep"></span>
+      <button type="button" class="ap-fs-btn" id="ap-fs-native-btn" title="Alternar tela cheia do navegador">${iconSvg("maximize")}<span>Tela cheia</span></button>
+      <button type="button" class="ap-fs-btn ap-fs-close" id="ap-fs-close-btn" title="Fechar (Esc)">${iconSvg("x")}<span>Fechar (Esc)</span></button>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const fsSvg = overlay.querySelector("#ap-fs-svg");
+  const infoEl = overlay.querySelector("#ap-fs-info");
+  const prevBtn = overlay.querySelector("#ap-fs-prev");
+  const nextBtn = overlay.querySelector("#ap-fs-next");
+  const nativeBtn = overlay.querySelector("#ap-fs-native-btn");
+  const closeBtn = overlay.querySelector("#ap-fs-close-btn");
+
+  const renderCurrent = () => {
+    const sl = slides[curPos];
+    renderSlideIntoSvg(fsSvg, sl, { interactive: false, idPrefix: "fs_" });
+    const titulo = String(sl?.titulo || "").trim();
+    infoEl.textContent = titulo ? `${curPos + 1} / ${slides.length} • ${titulo}` : `${curPos + 1} / ${slides.length}`;
+    prevBtn.disabled = curPos <= 0;
+    nextBtn.disabled = curPos >= slides.length - 1;
+    const realIdx = allPags.indexOf(sl);
+    if (realIdx >= 0) activeSlideIdx = realIdx;
+  };
+
+  const go = (delta) => {
+    const next = Math.max(0, Math.min(slides.length - 1, curPos + delta));
+    if (next === curPos) return;
+    curPos = next;
+    renderCurrent();
+  };
+
+  const syncNativeBtn = () => {
+    const isNative = document.fullscreenElement === overlay;
+    nativeBtn.innerHTML = isNative
+      ? `${iconSvg("minimize")}<span>Sair da tela cheia</span>`
+      : `${iconSvg("maximize")}<span>Tela cheia</span>`;
+  };
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("fullscreenchange", syncNativeBtn);
+    if (document.fullscreenElement === overlay) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    overlay.remove();
+    selectedBlockId = null;
+    renderSlidesList();
+    renderStageAp();
+    renderBlockProps();
+    syncSlideToolbarInputs();
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      go(1);
+    } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      go(-1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      curPos = 0;
+      renderCurrent();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      curPos = slides.length - 1;
+      renderCurrent();
+    }
+  };
+
+  prevBtn.addEventListener("click", () => go(-1));
+  nextBtn.addEventListener("click", () => go(1));
+  closeBtn.addEventListener("click", close);
+  nativeBtn.addEventListener("click", () => {
+    if (document.fullscreenElement === overlay) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      overlay.requestFullscreen?.().catch(() => {});
+    }
+  });
+
+  // Suporte a toque (swipe) no celular/tablet
+  let touchX = null;
+  overlay.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 1) touchX = e.touches[0].clientX;
+  }, { passive: true });
+  overlay.addEventListener("touchend", (e) => {
+    if (touchX === null || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - touchX;
+    touchX = null;
+    if (Math.abs(dx) >= 45) go(dx < 0 ? 1 : -1);
+  }, { passive: true });
+
+  window.addEventListener("keydown", onKey, true);
+  document.addEventListener("fullscreenchange", syncNativeBtn);
+  renderCurrent();
+  overlay.focus();
+  overlay.requestFullscreen?.().catch(() => {});
+  syncNativeBtn();
 }
 
 // =============================================================================
@@ -897,6 +1042,7 @@ export async function renderApresentacao() {
           <p class="hero-sub">Monte e edite slides 16:9 no padrão do estúdio com blocos editáveis e exporte em PDF vetorial ou PowerPoint (.pptx).</p>
         </div>
         <div class="hero-actions">
+          <button type="button" class="btn-outline btn-sm" id="ap-btn-fullscreen" title="Visualizar slides em tela cheia (setas do teclado navegam)">${iconSvg("maximize")}<span>Tela Cheia</span></button>
           <button type="button" class="btn-outline btn-sm" id="ap-btn-pptx">${iconSvg("presentation")}<span>Gerar PowerPoint (.pptx)</span></button>
           <button type="button" class="btn-primary" id="ap-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF</span></button>
         </div>
@@ -1388,7 +1534,8 @@ export async function renderApresentacao() {
     });
   }
 
-  // Exportações PDF & PPTX
+  // Tela cheia & Exportações PDF & PPTX
+  document.getElementById("ap-btn-fullscreen")?.addEventListener("click", abrirTelaCheiaApresentacao);
   document.getElementById("ap-btn-pdf")?.addEventListener("click", () => executarExportacaoApresentacao("pdf"));
   document.getElementById("ap-btn-pptx")?.addEventListener("click", () => executarExportacaoApresentacao("pptx"));
 }
