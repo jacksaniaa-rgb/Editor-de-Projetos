@@ -1,7 +1,7 @@
 /* Interface: ícones Lucide, tema Claro/Escuro, acordeão, inspetor, toasts, modais e barra de status */
 
 import { DEFAULT_NAV_ORDER, state, emit, getActivePrancha, getMarkedIndices, pushUndo, setDirty, savePref } from "./estado.js";
-import { FONT_CHOICES, MM_TO_PT, PT_TO_MM, escapeHtml, iconSvg, round2 } from "./utils.js";
+import { FONT_CHOICES, MM_TO_PT, PT_TO_MM, escapeHtml, getEmpresaTagMeta, iconSvg, round2 } from "./utils.js";
 import { abrirPastaProjeto, abrirCaminhoNoSistema } from "./api.js";
 
 export function applyTheme(theme) {
@@ -333,6 +333,7 @@ export function updateHeaderAndStatusBar() {
 
   // Badge do cliente no header
   const badge = document.getElementById("project-badge");
+  const empBadge = document.getElementById("project-empresa-badge");
   const btnRename = document.getElementById("btn-rename-cliente");
   if (badge) {
     if (state.hasProject) {
@@ -341,6 +342,18 @@ export function updateHeaderAndStatusBar() {
       badge.textContent = "Gestão Geral";
     } else {
       badge.textContent = "Nenhum cliente aberto";
+    }
+  }
+  if (empBadge) {
+    const meta = state.hasProject ? getEmpresaTagMeta(state.projeto?.empresa) : null;
+    if (meta) {
+      empBadge.textContent = meta.label;
+      empBadge.style.display = "inline-flex";
+      empBadge.style.color = meta.color;
+      empBadge.style.background = meta.bg;
+      empBadge.style.borderColor = meta.border;
+    } else {
+      empBadge.style.display = "none";
     }
   }
   if (btnRename) {

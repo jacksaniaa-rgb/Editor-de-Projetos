@@ -69,6 +69,7 @@ function wireToolbarAndInputs() {
     abrirModalRenomearCliente({
       id: state.cloudProjectId || "",
       nomeAtual: state.projeto.orcamento?.cliente || state.projeto.cliente || "",
+      empresaAtual: state.projeto.empresa || "",
       isProjetoAberto: true
     });
   });

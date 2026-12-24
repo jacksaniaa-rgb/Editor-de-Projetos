@@ -1,7 +1,7 @@
 /* Módulos de Gestão: Controle de Comissões & Atividades por Cliente (estilo Monday.com) */
 
 import { state, emit } from "./estado.js";
-import { escapeHtml, iconSvg, round2 } from "./utils.js";
+import { EMPRESAS_ORIGEM_PADRAO, escapeHtml, getEmpresasOrigemOptions, getEmpresaTagMeta, iconSvg, round2 } from "./utils.js";
 import {
   listarComissoesAPI,
   salvarComissaoAPI,
@@ -69,12 +69,14 @@ const ativState = {
   loaded: false,
   loading: false,
   projetosCache: [],
-  groupBy: "cliente", // 'cliente' | 'status'
+  groupBy: "cliente", // 'cliente' | 'status' | 'empresa'
+  filtroEmpresa: "todas",
   search: "",
   kpiFilter: "todas", // 'todas' | 'abertas' | 'urgentes' | 'fazendo' | 'atrasadas' | 'concluidas'
   showConcluidas: false,
   collapsedGroups: new Set(),
   quickCliente: "",
+  quickEmpresa: "",
   quickStatus: "a_fazer",
   editingItem: null,
   voiceAutoSave: localStorage.getItem("ed_voice_auto_save") !== "0",
@@ -101,6 +103,7 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
   const out = {
     titulo: raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "",
     cliente: "",
+    empresa: "",
     projetoId: null,
     status: "a_fazer",
     prioridade: "media",
@@ -193,10 +196,22 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
   if (bestProj) {
     out.cliente = bestProj.cliente;
     out.projetoId = state.cloudMode ? bestProj.id : (bestProj.projetoId || null);
+    if (bestProj.empresa) out.empresa = bestProj.empresa;
   } else {
     // Fallback se falar "cliente <nome>"
     const mCli = raw.match(/\bcliente\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+)?)/i);
     if (mCli) out.cliente = mCli[1].trim();
+  }
+
+  // 4) Empresa / Origem falada (sobrepõe herança do cliente se mencionada explicitamente)
+  if (/\b(da\s+df|na\s+df|df\s+moveis|\bdf\b)\b/.test(norm)) {
+    out.empresa = "DF";
+  } else if (/\bstudio\s*z\b/.test(norm)) {
+    out.empresa = "Studio Z";
+  } else if (/\bstudio\s*g\b/.test(norm)) {
+    out.empresa = "Studio G";
+  } else if (/\b(meu|minha|particular|cliente\s+meu)\b/.test(norm)) {
+    out.empresa = "Meu";
   }
 
   return out;
@@ -1147,10 +1162,22 @@ function wireComissoesEvents(root, baseItems) {
         const anoV = pd ? pd.ano : new Date().getFullYear();
         const mesV = pd ? pd.mes : (new Date().getMonth() + 1);
         const seg = calcMesSeguinte(anoV, mesV);
+        const empLista = getEmpresas();
+        const empOrigNorm = normKey(p.empresa || "");
+        let empMatch = empLista[0] || "DF Móveis Planejado";
+        if (empOrigNorm) {
+          const found = empLista.find(e => {
+            const en = normKey(e);
+            if (en === empOrigNorm || en.includes(empOrigNorm) || empOrigNorm.includes(en)) return true;
+            if ((empOrigNorm === "meu" || empOrigNorm === "particular") && en.includes("design")) return true;
+            return false;
+          });
+          empMatch = found || p.empresa;
+        }
         comState.editingItem = {
           projeto_id: state.cloudMode ? p.id : (p.projetoId || null),
           cliente: p.cliente,
-          empresa: getEmpresas()[0] || "DF Móveis Planejado",
+          empresa: empMatch,
           data_venda: dataStr,
           ano_venda: anoV,
           mes_venda: mesV,
@@ -1194,6 +1221,21 @@ async function loadAtividadesData(force = false) {
   }
 }
 
+function resolverEmpresaAtividade(it) {
+  const direta = String(it?.empresa || "").trim();
+  if (direta) return direta;
+  if (it?.projeto_id) {
+    const byId = ativState.projetosCache.find(p => String(p.id || p.projetoId || "") === String(it.projeto_id));
+    if (byId?.empresa) return String(byId.empresa).trim();
+  }
+  const cliKey = normKey(it?.cliente);
+  if (cliKey) {
+    const byName = ativState.projetosCache.find(p => normKey(p.cliente) === cliKey);
+    if (byName?.empresa) return String(byName.empresa).trim();
+  }
+  return "";
+}
+
 function getFilteredAtividades() {
   const q = normKey(ativState.search);
   return ativState.items.filter(it => {
@@ -1203,8 +1245,17 @@ function getFilteredAtividades() {
     if (ativState.kpiFilter === "atrasadas" && !isPrazoAtrasadoOuHoje(it)) return false;
     if (ativState.kpiFilter === "concluidas" && it.status !== "concluido") return false;
     if (ativState.kpiFilter === "todas" && !ativState.showConcluidas && it.status === "concluido") return false;
+    if (ativState.filtroEmpresa !== "todas") {
+      const ek = normKey(resolverEmpresaAtividade(it));
+      if (ativState.filtroEmpresa === "__sem__") {
+        if (ek) return false;
+      } else if (ek !== ativState.filtroEmpresa) {
+        return false;
+      }
+    }
     if (q) {
-      const hay = normKey(`${it.titulo || ""} ${it.cliente || ""} ${it.observacoes || ""} ${it.responsavel || ""}`);
+      const empStr = resolverEmpresaAtividade(it);
+      const hay = normKey(`${it.titulo || ""} ${it.cliente || ""} ${empStr} ${it.observacoes || ""} ${it.responsavel || ""}`);
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1215,6 +1266,8 @@ function buildAtivEditModalHtml() {
   const it = ativState.editingItem;
   if (!it) return "";
   const cliOptions = ativState.projetosCache.map(p => `<option value="${escapeHtml(p.cliente)}"></option>`).join("");
+  const empVal = resolverEmpresaAtividade(it);
+  const empOpts = getEmpresasOrigemOptions(state.config, [empVal]);
   return `
     <div class="modal-backdrop open" id="ativ-edit-modal">
       <div class="modal-box">
@@ -1234,6 +1287,14 @@ function buildAtivEditModalHtml() {
               <span>Responsável</span>
               <input type="text" id="ativ-e-resp" value="${escapeHtml(it.responsavel || "")}" placeholder="Opcional">
             </label>
+          </div>
+          <div class="fld">
+            <span>Empresa / Origem</span>
+            <div class="emp-quick-chips" id="ativ-e-emp-chips">
+              ${empOpts.map(o => `<button type="button" class="emp-quick-chip ${normKey(empVal) === normKey(o) ? "active" : ""}" data-emp="${escapeHtml(o)}">${escapeHtml(o)}</button>`).join("")}
+              <button type="button" class="emp-quick-chip emp-quick-clear" data-emp="">Limpar</button>
+            </div>
+            <input type="text" id="ativ-e-empresa" value="${escapeHtml(empVal)}" placeholder="DF, Studio Z, Meu ou outra...">
           </div>
           <div class="doc-grid-3">
             <label class="fld">
@@ -1286,6 +1347,29 @@ export async function renderAtividades(forceReload = false) {
 
   const filtered = getFilteredAtividades();
 
+  // Contagem por empresa (sobre tarefas visíveis pelo filtro de KPI/concluídas)
+  const extrasAtiv = [
+    ...ativState.items.map(x => resolverEmpresaAtividade(x)),
+    ...ativState.projetosCache.map(p => p.empresa || "")
+  ].filter(Boolean);
+  const empOptsAtiv = getEmpresasOrigemOptions(state.config, extrasAtiv);
+  const baseForEmpCount = ativState.items.filter(it => {
+    if (ativState.kpiFilter === "abertas" && it.status === "concluido") return false;
+    if (ativState.kpiFilter === "urgentes" && (it.status !== "urgente" && it.prioridade !== "alta")) return false;
+    if (ativState.kpiFilter === "fazendo" && it.status !== "fazendo") return false;
+    if (ativState.kpiFilter === "atrasadas" && !isPrazoAtrasadoOuHoje(it)) return false;
+    if (ativState.kpiFilter === "concluidas" && it.status !== "concluido") return false;
+    if (ativState.kpiFilter === "todas" && !ativState.showConcluidas && it.status === "concluido") return false;
+    return true;
+  });
+  const ativCountByEmp = new Map();
+  let ativCountSemEmp = 0;
+  for (const it of baseForEmpCount) {
+    const k = normKey(resolverEmpresaAtividade(it));
+    if (!k) ativCountSemEmp += 1;
+    else ativCountByEmp.set(k, (ativCountByEmp.get(k) || 0) + 1);
+  }
+
   // Agrupamento estilo Monday.com
   const groups = [];
   if (ativState.groupBy === "status") {
@@ -1299,9 +1383,46 @@ export async function renderAtividades(forceReload = false) {
           rows,
           presetStatus: sKey,
           presetCliente: "",
+          presetEmpresa: "",
+          empresaTag: "",
           projetoId: null
         });
       }
+    }
+  } else if (ativState.groupBy === "empresa") {
+    const mapEmp = new Map();
+    for (const opt of empOptsAtiv) {
+      const k = normKey(opt);
+      const rows = filtered.filter(x => normKey(resolverEmpresaAtividade(x)) === k);
+      if (rows.length || EMPRESAS_ORIGEM_PADRAO.some(d => normKey(d) === k)) {
+        const meta = getEmpresaTagMeta(opt);
+        mapEmp.set(k, {
+          key: `emp:${k}`,
+          label: opt,
+          color: meta?.color || groupColorFor(opt),
+          rows,
+          presetStatus: "a_fazer",
+          presetCliente: "",
+          presetEmpresa: opt,
+          empresaTag: "",
+          projetoId: null
+        });
+      }
+    }
+    const semEmpRows = filtered.filter(x => !normKey(resolverEmpresaAtividade(x)));
+    for (const g of mapEmp.values()) groups.push(g);
+    if (semEmpRows.length) {
+      groups.push({
+        key: "emp:__sem__",
+        label: "Sem empresa",
+        color: "#64748b",
+        rows: semEmpRows,
+        presetStatus: "a_fazer",
+        presetCliente: "",
+        presetEmpresa: "",
+        empresaTag: "",
+        projetoId: null
+      });
     }
   } else {
     const map = new Map();
@@ -1316,12 +1437,18 @@ export async function renderAtividades(forceReload = false) {
           rows: [],
           presetStatus: "a_fazer",
           presetCliente: nome === "Geral / Sem cliente" ? "" : nome,
+          presetEmpresa: resolverEmpresaAtividade(it),
+          empresaTag: resolverEmpresaAtividade(it),
           projetoId: it.projeto_id || null
         });
       }
       const g = map.get(k);
       g.rows.push(it);
       if (!g.projetoId && it.projeto_id) g.projetoId = it.projeto_id;
+      if (!g.empresaTag) {
+        const er = resolverEmpresaAtividade(it);
+        if (er) { g.empresaTag = er; g.presetEmpresa = er; }
+      }
     }
     for (const g of map.values()) groups.push(g);
     groups.sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
@@ -1333,9 +1460,12 @@ export async function renderAtividades(forceReload = false) {
   const groupsHtml = groups.length
     ? groups.map(g => {
         const collapsed = ativState.collapsedGroups.has(g.key);
+        const grpEmpMeta = g.empresaTag ? getEmpresaTagMeta(g.empresaTag) : null;
         const rowsHtml = g.rows.map(it => {
           const st = STATUS_ATIV[it.status] || STATUS_ATIV.a_fazer;
           const pr = PRIO_META[it.prioridade] || PRIO_META.media;
+          const empTxt = resolverEmpresaAtividade(it);
+          const empMeta = getEmpresaTagMeta(empTxt);
           const isDone = it.status === "concluido";
           const atrasado = isPrazoAtrasado(it);
           const hoje = Boolean(it.prazo && !isDone && String(it.prazo).slice(0, 10) === hojeStr);
@@ -1348,10 +1478,15 @@ export async function renderAtividades(forceReload = false) {
                 <div class="ativ-tit">${escapeHtml(it.titulo)}</div>
                 ${it.observacoes ? `<div class="sub-note">${escapeHtml(it.observacoes)}</div>` : ""}
               </td>
-              ${ativState.groupBy === "status" ? `
+              ${ativState.groupBy !== "cliente" ? `
                 <td class="nowrap">
                   ${it.cliente ? `<span class="pill-tag">${escapeHtml(it.cliente)}</span>` : `<span style="color:var(--text-muted);font-size:12px;">Geral</span>`}
                 </td>` : ""}
+              <td class="emp-col">
+                <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa (DF → Studio Z → Meu)">
+                  ${empMeta ? escapeHtml(empMeta.label) : "—"}
+                </button>
+              </td>
               <td class="status-col">
                 <button type="button" class="monday-status-pill" data-id="${escapeHtml(it.id)}" style="background:${st.bg};color:${st.color};border-color:${st.bar}55;" title="Clique para mudar o status">
                   ${st.label}
@@ -1381,13 +1516,14 @@ export async function renderAtividades(forceReload = false) {
               <div class="monday-group-title">
                 <span class="grp-chev">${collapsed ? iconSvg("chevRight") : iconSvg("chevDown")}</span>
                 <span class="grp-name" style="color:${g.color};">${escapeHtml(g.label)}</span>
+                ${grpEmpMeta ? `<span class="emp-tag" style="color:${grpEmpMeta.color};background:${grpEmpMeta.bg};border-color:${grpEmpMeta.border};">${escapeHtml(grpEmpMeta.label)}</span>` : ""}
                 <span class="pill-tag">${g.rows.length}</span>
               </div>
               <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation();">
                 ${g.projetoId && ativState.groupBy === "cliente"
                   ? `<a href="${state.cloudMode ? `/?projetoId=${encodeURIComponent(g.projetoId)}` : `/?projeto=${encodeURIComponent(g.projetoId)}`}" class="btn-outline btn-xs" style="text-decoration:none;">${iconSvg("externalLink")}<span>Abrir cliente</span></a>`
                   : ""}
-                <button type="button" class="btn-outline btn-xs ativ-add-here" data-cli="${escapeHtml(g.presetCliente)}" data-st="${escapeHtml(g.presetStatus)}">+ Tarefa</button>
+                <button type="button" class="btn-outline btn-xs ativ-add-here" data-cli="${escapeHtml(g.presetCliente)}" data-emp="${escapeHtml(g.presetEmpresa || "")}" data-st="${escapeHtml(g.presetStatus)}">+ Tarefa</button>
               </div>
             </div>
             ${!collapsed ? `
@@ -1397,7 +1533,8 @@ export async function renderAtividades(forceReload = false) {
                     <tr>
                       <th class="check-col"></th>
                       <th>Pendência</th>
-                      ${ativState.groupBy === "status" ? "<th>Cliente</th>" : ""}
+                      ${ativState.groupBy !== "cliente" ? "<th>Cliente</th>" : ""}
+                      <th class="emp-col">Empresa</th>
                       <th class="status-col">Status</th>
                       <th class="prio-col">Prioridade</th>
                       <th>Prazo</th>
@@ -1406,7 +1543,7 @@ export async function renderAtividades(forceReload = false) {
                     </tr>
                   </thead>
                   <tbody>
-                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy === "status" ? 8 : 7}" class="empty-cell">Nenhuma pendência neste grupo.</td></tr>`}
+                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy !== "cliente" ? 9 : 8}" class="empty-cell">Nenhuma pendência neste grupo.</td></tr>`}
                   </tbody>
                 </table>
               </div>` : ""}
@@ -1454,6 +1591,10 @@ export async function renderAtividades(forceReload = false) {
         <input type="text" id="ativ-q-titulo" placeholder="+ Nova pendência (ou clique em Falar)..." style="flex:2 1 220px;" required>
         <input type="text" id="ativ-q-cliente" list="ativ-q-cli-dl" value="${escapeHtml(ativState.quickCliente)}" placeholder="Cliente (opcional)" style="flex:1 1 150px;">
         <datalist id="ativ-q-cli-dl">${cliListHtml}</datalist>
+        <select id="ativ-q-empresa" style="width:120px;" aria-label="Empresa">
+          <option value="">Empresa</option>
+          ${empOptsAtiv.map(o => `<option value="${escapeHtml(o)}" ${normKey(ativState.quickEmpresa) === normKey(o) ? "selected" : ""}>${escapeHtml(o)}</option>`).join("")}
+        </select>
         <select id="ativ-q-status" style="width:130px;">
           ${STATUS_ORDER.filter(s => s !== "concluido").map(s => `<option value="${s}" ${ativState.quickStatus === s ? "selected" : ""}>${STATUS_ATIV[s].label}</option>`).join("")}
         </select>
@@ -1468,10 +1609,23 @@ export async function renderAtividades(forceReload = false) {
         </label>
       </form>
 
+      <div class="emp-filter-bar" id="ativ-emp-filter">
+        <button type="button" class="emp-filter-btn ${ativState.filtroEmpresa === "todas" ? "active" : ""}" data-aemp="todas">Todas (${baseForEmpCount.length})</button>
+        ${empOptsAtiv.map(opt => {
+          const k = normKey(opt);
+          const cnt = ativCountByEmp.get(k) || 0;
+          const meta = getEmpresaTagMeta(opt);
+          const act = ativState.filtroEmpresa === k;
+          const st = act && meta ? `background:${meta.bg};color:${meta.color};border-color:${meta.border};` : "";
+          return `<button type="button" class="emp-filter-btn ${act ? "active" : ""}" data-aemp="${escapeHtml(k)}" style="${st}">${escapeHtml(opt)} (${cnt})</button>`;
+        }).join("")}
+        ${ativCountSemEmp > 0 ? `<button type="button" class="emp-filter-btn ${ativState.filtroEmpresa === "__sem__" ? "active" : ""}" data-aemp="__sem__">Sem empresa (${ativCountSemEmp})</button>` : ""}
+      </div>
+
       <div class="ativ-controls-bar">
         <div class="search-wrap" style="flex:1 1 220px;max-width:340px;">
           ${iconSvg("search")}
-          <input type="text" id="ativ-search" value="${escapeHtml(ativState.search)}" placeholder="Buscar por pendência, cliente ou responsável...">
+          <input type="text" id="ativ-search" value="${escapeHtml(ativState.search)}" placeholder="Buscar por pendência, cliente, empresa ou responsável...">
         </div>
         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer;">
@@ -1481,6 +1635,7 @@ export async function renderAtividades(forceReload = false) {
           <div class="seg-toggle">
             <button type="button" class="seg-btn ${ativState.groupBy === "cliente" ? "active" : ""}" data-grp="cliente">Por Cliente</button>
             <button type="button" class="seg-btn ${ativState.groupBy === "status" ? "active" : ""}" data-grp="status">Por Status</button>
+            <button type="button" class="seg-btn ${ativState.groupBy === "empresa" ? "active" : ""}" data-grp="empresa">Por Empresa</button>
           </div>
         </div>
       </div>
@@ -1519,6 +1674,7 @@ function wireAtividadesEvents(root) {
     const btn = document.getElementById("ativ-btn-mic");
     const qTit = document.getElementById("ativ-q-titulo");
     const qCli = document.getElementById("ativ-q-cliente");
+    const qEmp = document.getElementById("ativ-q-empresa");
     const qSt = document.getElementById("ativ-q-status");
     const qPr = document.getElementById("ativ-q-prio");
     const qPz = document.getElementById("ativ-q-prazo");
@@ -1565,12 +1721,14 @@ function wireAtividadesEvents(root) {
       const parsed = parseComandoVozPendencia(spoken, ativState.projetosCache);
       if (qTit) qTit.value = parsed.titulo;
       if (qCli && parsed.cliente) qCli.value = parsed.cliente;
+      if (qEmp && parsed.empresa) qEmp.value = parsed.empresa;
       if (qSt && parsed.status !== "concluido") qSt.value = parsed.status;
       if (qPr) qPr.value = parsed.prioridade;
       if (qPz && parsed.prazo) qPz.value = parsed.prazo;
 
       const resumoTags = [
         parsed.cliente ? `Cliente: ${parsed.cliente}` : "",
+        parsed.empresa ? `Empresa: ${parsed.empresa}` : "",
         parsed.status !== "a_fazer" ? STATUS_ATIV[parsed.status].label : "",
         parsed.prazo ? `Prazo: ${fmtPrazoCurto(parsed.prazo)}` : ""
       ].filter(Boolean).join(" · ");
@@ -1580,6 +1738,7 @@ function wireAtividadesEvents(root) {
           const payload = {
             titulo: parsed.titulo,
             cliente: parsed.cliente,
+            empresa: parsed.empresa || "",
             projeto_id: parsed.projetoId || null,
             status: parsed.status,
             prioridade: parsed.prioridade,
@@ -1608,15 +1767,35 @@ function wireAtividadesEvents(root) {
     }
   });
 
+  // Preenche automaticamente a empresa ao escolher um cliente existente no formulário rápido
+  root.querySelector("#ativ-q-cliente")?.addEventListener("change", (e) => {
+    const cliVal = String(e.target.value || "").trim();
+    const matched = ativState.projetosCache.find(p => normKey(p.cliente) === normKey(cliVal));
+    if (matched?.empresa) {
+      const qEmp = root.querySelector("#ativ-q-empresa");
+      if (qEmp) qEmp.value = matched.empresa;
+    }
+  });
+
+  root.querySelectorAll("#ativ-emp-filter .emp-filter-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      ativState.filtroEmpresa = btn.dataset.aemp || "todas";
+      renderAtividades();
+    });
+  });
+
   root.querySelector("#ativ-quick-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const titulo = String(root.querySelector("#ativ-q-titulo")?.value || "").trim();
     if (!titulo) return;
     const cliente = String(root.querySelector("#ativ-q-cliente")?.value || "").trim();
     const matchedProj = ativState.projetosCache.find(p => normKey(p.cliente) === normKey(cliente));
+    const empSel = String(root.querySelector("#ativ-q-empresa")?.value || "").trim();
+    const empresa = empSel || String(matchedProj?.empresa || "").trim();
     const payload = {
       titulo,
       cliente,
+      empresa,
       projeto_id: matchedProj ? (state.cloudMode ? matchedProj.id : (matchedProj.projetoId || null)) : null,
       status: root.querySelector("#ativ-q-status")?.value || "a_fazer",
       prioridade: root.querySelector("#ativ-q-prio")?.value || "media",
@@ -1628,6 +1807,7 @@ function wireAtividadesEvents(root) {
       const saved = await salvarAtividadeAPI(payload);
       ativState.items.unshift(saved);
       ativState.quickCliente = "";
+      ativState.quickEmpresa = "";
       ativState.quickStatus = "a_fazer";
       updateSidebarGestaoBadges();
       emit("toast", { msg: "Pendência adicionada!", type: "ok" });
@@ -1670,13 +1850,36 @@ function wireAtividadesEvents(root) {
   root.querySelectorAll(".ativ-add-here").forEach(btn => {
     btn.addEventListener("click", () => {
       ativState.quickCliente = btn.dataset.cli || "";
+      ativState.quickEmpresa = btn.dataset.emp || "";
       ativState.quickStatus = btn.dataset.st && btn.dataset.st !== "concluido" ? btn.dataset.st : "a_fazer";
       const qCli = document.getElementById("ativ-q-cliente");
+      const qEmp = document.getElementById("ativ-q-empresa");
       const qSt = document.getElementById("ativ-q-status");
       const qTit = document.getElementById("ativ-q-titulo");
       if (qCli) qCli.value = ativState.quickCliente;
+      if (qEmp) qEmp.value = ativState.quickEmpresa;
       if (qSt) qSt.value = ativState.quickStatus;
       qTit?.focus();
+    });
+  });
+
+  // Clique na pílula Empresa -> alterna rapidamente entre DF -> Studio Z -> Meu -> vazio
+  root.querySelectorAll(".monday-emp-pill").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const it = ativState.items.find(x => x.id === btn.dataset.id);
+      if (!it) return;
+      const cycle = [...EMPRESAS_ORIGEM_PADRAO, ""];
+      const curEmp = resolverEmpresaAtividade(it);
+      const curIdx = cycle.findIndex(c => normKey(c) === normKey(curEmp));
+      const nextEmp = cycle[(curIdx + 1) % cycle.length];
+      try {
+        const saved = await salvarAtividadeAPI({ ...it, empresa: nextEmp });
+        const idx = ativState.items.findIndex(x => x.id === it.id);
+        if (idx >= 0) ativState.items[idx] = saved || { ...it, empresa: nextEmp };
+        renderAtividades();
+      } catch (err) {
+        emit("toast", { msg: "Erro ao mudar empresa: " + err.message, type: "err" });
+      }
     });
   });
 
@@ -1767,6 +1970,21 @@ function wireAtividadesEvents(root) {
 
   if (ativState.editingItem) {
     const closeEd = () => { ativState.editingItem = null; renderAtividades(); };
+    const empEdInp = root.querySelector("#ativ-e-empresa");
+    const syncEdEmpChips = () => {
+      const cur = normKey(empEdInp?.value || "");
+      root.querySelectorAll("#ativ-e-emp-chips .emp-quick-chip").forEach(b => {
+        const bv = normKey(b.dataset.emp || "");
+        b.classList.toggle("active", Boolean(bv && bv === cur));
+      });
+    };
+    root.querySelectorAll("#ativ-e-emp-chips .emp-quick-chip").forEach(b => {
+      b.addEventListener("click", () => {
+        if (empEdInp) empEdInp.value = b.dataset.emp || "";
+        syncEdEmpChips();
+      });
+    });
+    empEdInp?.addEventListener("input", syncEdEmpChips);
     root.querySelector("#ativ-e-cancel")?.addEventListener("click", closeEd);
     root.querySelector("#ativ-edit-modal")?.addEventListener("click", (e) => { if (e.target.id === "ativ-edit-modal") closeEd(); });
     root.querySelector("#ativ-e-save")?.addEventListener("click", async () => {
@@ -1777,10 +1995,12 @@ function wireAtividadesEvents(root) {
       }
       const cliente = String(root.querySelector("#ativ-e-cliente")?.value || "").trim();
       const matchedProj = ativState.projetosCache.find(p => normKey(p.cliente) === normKey(cliente));
+      const empresa = String(root.querySelector("#ativ-e-empresa")?.value || "").trim();
       const payload = {
         ...ativState.editingItem,
         titulo,
         cliente,
+        empresa,
         projeto_id: matchedProj ? (state.cloudMode ? matchedProj.id : (matchedProj.projetoId || null)) : ativState.editingItem.projeto_id,
         responsavel: String(root.querySelector("#ativ-e-resp")?.value || "").trim(),
         status: root.querySelector("#ativ-e-status")?.value || "a_fazer",

@@ -107,7 +107,7 @@
         <button type="button" id="btn-toggle-nav" class="btn-icon-plain" title="Recolher ou expandir menu" aria-label="Recolher ou expandir menu"></button>
         <div class="topbar-titles">
           <div id="topbar-title" class="topbar-title">Detalhamento</div>
-          <div class="topbar-subtitle">Cliente: <span id="project-badge" title="Projeto aberto">Sem projeto</span><button type="button" id="btn-rename-cliente" class="topbar-rename-btn" title="Alterar nome do cliente" style="display:none;"></button></div>
+          <div class="topbar-subtitle">Cliente: <span id="project-badge" title="Projeto aberto">Sem projeto</span><span id="project-empresa-badge" class="emp-tag" style="display:none;"></span><button type="button" id="btn-rename-cliente" class="topbar-rename-btn" title="Alterar nome ou empresa do cliente" style="display:none;"></button></div>
         </div>
       </div>
 
@@ -410,6 +410,15 @@
         <span>Nome do cliente</span>
         <input type="text" id="nc-cliente" placeholder="Ex.: Lázaro Silva">
       </label>
+      <div class="fld">
+        <span>Empresa / Origem</span>
+        <div class="emp-quick-chips" id="nc-empresa-chips">
+          <button type="button" class="emp-quick-chip" data-emp="DF">DF</button>
+          <button type="button" class="emp-quick-chip" data-emp="Studio Z">Studio Z</button>
+          <button type="button" class="emp-quick-chip" data-emp="Meu">Meu</button>
+        </div>
+        <input type="text" id="nc-empresa" placeholder="Selecione acima ou digite outra empresa...">
+      </div>
       <label class="fld" id="nc-pasta-wrap">
         <span>Pasta do cliente no computador</span>
         <div style="display:flex;gap:6px;">

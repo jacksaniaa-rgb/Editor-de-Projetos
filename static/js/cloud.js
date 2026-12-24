@@ -229,15 +229,17 @@ function contarResumoProjeto(proj) {
   const orc = (proj?.orcamento?.itens || []).length;
   const pranchas = (proj?.pranchas || []).length;
   const cli = String(proj?.orcamento?.cliente || proj?.cliente || proj?.contrato?.nome || "").trim() || "Cliente";
-  return { cliente: cli, slides_count: slides, orcamento_count: orc, pranchas_count: pranchas };
+  const empresa = String(proj?.empresa || "").trim();
+  return { cliente: cli, empresa, slides_count: slides, orcamento_count: orc, pranchas_count: pranchas };
 }
 
 export async function cloudListProjetos() {
-  const rows = await sbRest("projetos?select=id,cliente,slides_count,orcamento_count,pranchas_count,atualizado_em&order=atualizado_em.desc");
+  const rows = await sbRest("projetos?select=id,cliente,empresa,slides_count,orcamento_count,pranchas_count,atualizado_em&order=atualizado_em.desc");
   return (rows || []).map(r => ({
     id: r.id,
     path: r.id,
     cliente: r.cliente,
+    empresa: String(r.empresa || "").trim(),
     pastaProjeto: "Nuvem • Supabase",
     existe: true,
     slidesCount: r.slides_count || 0,
@@ -248,7 +250,7 @@ export async function cloudListProjetos() {
 }
 
 export async function cloudGetProjeto(id) {
-  const rows = await sbRest(`projetos?id=eq.${encodeURIComponent(id)}&select=id,cliente,dados,atualizado_em`);
+  const rows = await sbRest(`projetos?id=eq.${encodeURIComponent(id)}&select=id,cliente,empresa,dados,atualizado_em`);
   if (!Array.isArray(rows) || !rows.length) {
     return { ok: false, error: "Projeto não encontrado na nuvem." };
   }
@@ -256,11 +258,13 @@ export async function cloudGetProjeto(id) {
   const proj = (row.dados && typeof row.dados === "object") ? row.dados : {};
   proj.id = row.id;
   if (!proj.cliente) proj.cliente = row.cliente;
+  if (!proj.empresa && row.empresa) proj.empresa = row.empresa;
   return { ok: true, id: row.id, path: row.id, projeto: proj };
 }
 
-export async function cloudCreateProjeto(cliente, dadosIniciais = null) {
+export async function cloudCreateProjeto(cliente, dadosIniciais = null, empresa = "") {
   const cli = String(cliente || "").trim() || "Novo Cliente";
+  const empStr = String(empresa || dadosIniciais?.empresa || "").trim();
   const hoje = new Date();
   const dd = String(hoje.getDate()).padStart(2, "0");
   const mm = String(hoje.getMonth() + 1).padStart(2, "0");
@@ -270,17 +274,20 @@ export async function cloudCreateProjeto(cliente, dadosIniciais = null) {
     app: "StudioPlano",
     pastaProjeto: "",
     cliente: cli,
+    empresa: empStr,
     logo: { src: "", bgColor: "#545454" },
     pranchas: [],
     orcamento: { cliente: cli, data: hojeStr, validadeDias: 7, itens: [], obsItens: [] },
     contrato: { nome: cli, dataFechamento: hojeStr, dataAssinatura: hojeStr, parcelas: [], clausulas: [], extras: {} }
   };
+  if (empStr) dados.empresa = empStr;
   const resumo = contarResumoProjeto(dados);
   const rows = await sbRest("projetos", {
     method: "POST",
     headers: { "Content-Type": "application/json", Prefer: "return=representation" },
     body: JSON.stringify({
       cliente: cli,
+      empresa: resumo.empresa,
       dados,
       slides_count: resumo.slides_count,
       orcamento_count: resumo.orcamento_count,
@@ -300,6 +307,7 @@ export async function cloudSaveProjeto(id, projeto) {
     headers: { "Content-Type": "application/json", Prefer: "return=representation" },
     body: JSON.stringify({
       cliente: resumo.cliente,
+      empresa: resumo.empresa,
       dados: projeto,
       slides_count: resumo.slides_count,
       orcamento_count: resumo.orcamento_count,
@@ -314,7 +322,7 @@ export async function cloudSaveProjeto(id, projeto) {
   return { ok: true, id: rows[0].id, path: rows[0].id };
 }
 
-export async function cloudRenameProjeto(id, novoNome, sincronizarDocs = true) {
+export async function cloudRenameProjeto(id, novoNome, sincronizarDocs = true, novaEmpresa = undefined) {
   const nome = String(novoNome || "").trim();
   if (!id || !nome) return { ok: false, error: "Informe um nome válido." };
   const got = await cloudGetProjeto(id);
@@ -322,6 +330,9 @@ export async function cloudRenameProjeto(id, novoNome, sincronizarDocs = true) {
   const proj = got.projeto;
   const oldName = String(proj.cliente || proj.orcamento?.cliente || "").trim();
   proj.cliente = nome;
+  if (novaEmpresa !== undefined) {
+    proj.empresa = String(novaEmpresa || "").trim();
+  }
   if (sincronizarDocs) {
     if (proj.orcamento) proj.orcamento.cliente = nome;
     if (proj.contrato && (!proj.contrato.nome || proj.contrato.nome === oldName)) {
@@ -493,7 +504,7 @@ export function extractFilenameFromHeader(resp, fallback) {
 // =============================================================================
 
 export async function cloudListProjetosComValores() {
-  const rows = await sbRest("projetos?select=id,cliente,dados,atualizado_em&order=atualizado_em.desc");
+  const rows = await sbRest("projetos?select=id,cliente,empresa,dados,atualizado_em&order=atualizado_em.desc");
   return (rows || []).map(r => {
     const d = (r.dados && typeof r.dados === "object") ? r.dados : {};
     const orc = d.orcamento || {};
@@ -503,6 +514,7 @@ export async function cloudListProjetosComValores() {
     return {
       id: r.id,
       cliente: String(con.nome || orc.cliente || d.cliente || r.cliente || "Cliente").trim(),
+      empresa: String(r.empresa || d.empresa || "").trim(),
       valorPedido: Math.round(valFinal * 100) / 100,
       valorOrcamento: Math.round(somaOrc * 100) / 100,
       dataFechamento: con.dataFechamento || orc.data || "",
@@ -566,6 +578,7 @@ export async function cloudSaveAtividade(item) {
   const payload = {
     projeto_id: item.projeto_id || null,
     cliente: String(item.cliente || "").trim(),
+    empresa: String(item.empresa || "").trim(),
     titulo: String(item.titulo || "").trim(),
     status: item.status || "a_fazer",
     prioridade: item.prioridade || "media",

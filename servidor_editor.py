@@ -197,6 +197,7 @@ def _ler_resumo_projeto_arquivo(proj_path: Path, projeto_cache: dict | None = No
         "path": str(proj_path),
         "pastaProjeto": str(proj_path.parent),
         "cliente": proj_path.parent.name,
+        "empresa": "",
         "existe": proj_path.exists() and proj_path.is_file(),
         "slidesCount": 0,
         "orcamentoCount": 0,
@@ -216,6 +217,9 @@ def _ler_resumo_projeto_arquivo(proj_path: Path, projeto_cache: dict | None = No
         cli = str(orc.get("cliente") or data.get("cliente") or con.get("nome") or "").strip()
         if cli:
             info["cliente"] = cli
+        emp_val = str(data.get("empresa") or "").strip()
+        if emp_val:
+            info["empresa"] = emp_val
         if data.get("pastaProjeto"):
             info["pastaProjeto"] = str(data.get("pastaProjeto"))
         info["slidesCount"] = len(ap.get("paginas") or [])
@@ -1170,6 +1174,7 @@ class EditorHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 cliente = str(body.get("cliente") or "").strip()
+                empresa = str(body.get("empresa") or "").strip()
                 pasta_str = str(body.get("pastaProjeto") or "").strip()
                 if not cliente:
                     self._send_json({"ok": False, "error": "Informe o nome do cliente."}, 400)
@@ -1199,6 +1204,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     "app": "StudioPlano",
                     "pastaProjeto": str(pasta_dir),
                     "cliente": cliente,
+                    "empresa": empresa,
                     "logo": {"src": logo_src, "bgColor": "#545454"},
                     "pranchas": [],
                     "orcamento": {
@@ -1334,6 +1340,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                         "id": item_id,
                         "projeto_id": raw.get("projeto_id") or None,
                         "cliente": str(raw.get("cliente") or "").strip(),
+                        "empresa": str(raw.get("empresa") or "").strip(),
                         "titulo": str(raw.get("titulo") or "").strip(),
                         "status": status_val,
                         "prioridade": prio_val,

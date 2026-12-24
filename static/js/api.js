@@ -758,11 +758,11 @@ export async function abrirProjetoPorCaminhoAPI(path) {
   return resp.json();
 }
 
-export async function criarNovoProjetoAPI(cliente, pastaProjeto) {
+export async function criarNovoProjetoAPI(cliente, pastaProjeto, empresa = "") {
   const resp = await fetch("/api/novo-projeto", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cliente, pastaProjeto })
+    body: JSON.stringify({ cliente, pastaProjeto, empresa: String(empresa || "").trim() })
   });
   return resp.json();
 }

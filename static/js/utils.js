@@ -9,6 +9,63 @@ export const PT_TO_MM = 25.4 / 72.0;
 export const MM_TO_PT = 72.0 / 25.4;
 export const FONT_CHOICES = ["Arial", "Calibri", "Segoe UI", "Roboto", "Helvetica"];
 
+export const EMPRESAS_ORIGEM_PADRAO = ["DF", "Studio Z", "Meu"];
+
+function _normEmpresaStr(s) {
+  return String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+export function getEmpresasOrigemOptions(config = null, extraValues = []) {
+  const seen = new Set();
+  const out = [];
+  const add = (val) => {
+    const limpo = String(val || "").trim();
+    if (!limpo) return;
+    const k = _normEmpresaStr(limpo);
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    out.push(limpo);
+  };
+  EMPRESAS_ORIGEM_PADRAO.forEach(add);
+  for (const ex of (extraValues || [])) add(ex);
+  // Inclui eventuais empresas extras cadastradas nas comissões (ex.: Studio G) sem duplicar os 3 atalhos curtos
+  for (const ec of (config?.empresasComissao || [])) {
+    const k = _normEmpresaStr(ec);
+    if (!k) continue;
+    if (k.startsWith("df ") || k === "df" || k.includes("servico de design") || k === "meu") continue;
+    add(ec);
+  }
+  return out;
+}
+
+export function getEmpresaTagMeta(empresa) {
+  const label = String(empresa || "").trim();
+  if (!label) return null;
+  const k = _normEmpresaStr(label);
+  if (/\bdf\b|dario/.test(k)) {
+    return { label, color: "#9f1239", bg: "#ffe4e6", border: "#fda4af" };
+  }
+  if (/studio\s*[zg]/.test(k)) {
+    return { label, color: "#1d4ed8", bg: "#dbeafe", border: "#93c5fd" };
+  }
+  if (/\bmeu\b|particular|jack|design/.test(k)) {
+    return { label, color: "#047857", bg: "#d1fae5", border: "#6ee7b7" };
+  }
+  const palette = [
+    { color: "#6d28d9", bg: "#ede9fe", border: "#c4b5fd" },
+    { color: "#b45309", bg: "#fef3c7", border: "#fcd34d" },
+    { color: "#0e7490", bg: "#cffafe", border: "#67e8f9" }
+  ];
+  let hash = 0;
+  for (let i = 0; i < k.length; i++) hash = (hash * 31 + k.charCodeAt(i)) % 997;
+  const pal = palette[hash % palette.length];
+  return { label, ...pal };
+}
+
 export function round2(n) {
   return Math.round(n * 100) / 100;
 }

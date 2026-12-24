@@ -1,7 +1,7 @@
 /* Tela Inicial (Meus Clientes), isolamento por guia (?projeto=), Novo Cliente e Importação do Promob */
 
 import { state, emit, setDirty, ensureActivePranchaIsMarked } from "./estado.js";
-import { escapeHtml, iconSvg } from "./utils.js";
+import { escapeHtml, getEmpresasOrigemOptions, getEmpresaTagMeta, iconSvg } from "./utils.js";
 import {
   abrirProjetoPorCaminhoAPI,
   criarNovoProjetoAPI,
@@ -130,37 +130,70 @@ export function fecharProjetoParaHome() {
   }
 }
 
-export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAberto = true } = {}) {
+let filtroEmpresaClientes = "todas";
+let _clientesListCache = [];
+
+function _normEmp(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+export function abrirModalRenomearCliente({ id = "", nomeAtual = "", empresaAtual = "", isProjetoAberto = true, focoEmpresa = false } = {}) {
   document.getElementById("modal-rename-cliente")?.remove();
+  const empInit = isProjetoAberto && empresaAtual === "" ? String(state.projeto?.empresa || "") : String(empresaAtual || "");
+  const opts = getEmpresasOrigemOptions(state.config, [empInit]);
   const backdrop = document.createElement("div");
   backdrop.id = "modal-rename-cliente";
   backdrop.className = "modal-backdrop open";
   backdrop.innerHTML = `
-    <div class="modal-card" style="max-width:440px;">
+    <div class="modal-card" style="max-width:460px;">
       <div class="modal-head">
-        <h3>Alterar nome do cliente</h3>
+        <h3>Cliente &amp; Empresa</h3>
         <button type="button" class="btn-icon-plain" id="ren-cli-x" aria-label="Fechar">${iconSvg("x")}</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <label class="fld">
-          <span>Novo nome do cliente</span>
+          <span>Nome do cliente</span>
           <input type="text" id="ren-cli-nome" value="${escapeHtml(nomeAtual || "")}" placeholder="Ex.: Condomínio — Arq. Giovana Rossatto">
         </label>
+        <div class="fld">
+          <span>Empresa / Origem</span>
+          <div class="emp-quick-chips" id="ren-cli-emp-chips">
+            ${opts.map(o => `<button type="button" class="emp-quick-chip ${_normEmp(empInit) === _normEmp(o) ? "active" : ""}" data-emp="${escapeHtml(o)}">${escapeHtml(o)}</button>`).join("")}
+            <button type="button" class="emp-quick-chip emp-quick-clear" data-emp="">Limpar</button>
+          </div>
+          <input type="text" id="ren-cli-empresa" value="${escapeHtml(empInit)}" placeholder="Selecione acima ou digite outra empresa...">
+        </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);cursor:pointer;">
           <input type="checkbox" id="ren-cli-sync" checked>
-          <span>Atualizar também no Orçamento, Contrato e Detalhamento</span>
+          <span>Atualizar nome também no Orçamento, Contrato e Detalhamento</span>
         </label>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-outline btn-sm" id="ren-cli-cancel">Cancelar</button>
-        <button type="button" class="btn-primary btn-sm" id="ren-cli-save">Salvar nome</button>
+        <button type="button" class="btn-primary btn-sm" id="ren-cli-save">Salvar</button>
       </div>
     </div>`;
   document.body.appendChild(backdrop);
 
   const inp = backdrop.querySelector("#ren-cli-nome");
+  const inpEmp = backdrop.querySelector("#ren-cli-empresa");
   const chkSync = backdrop.querySelector("#ren-cli-sync");
   const btnSave = backdrop.querySelector("#ren-cli-save");
+
+  const syncChips = () => {
+    const cur = _normEmp(inpEmp?.value || "");
+    backdrop.querySelectorAll("#ren-cli-emp-chips .emp-quick-chip").forEach(b => {
+      const bv = _normEmp(b.dataset.emp || "");
+      b.classList.toggle("active", Boolean(bv && bv === cur));
+    });
+  };
+  backdrop.querySelectorAll("#ren-cli-emp-chips .emp-quick-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      if (inpEmp) inpEmp.value = b.dataset.emp || "";
+      syncChips();
+    });
+  });
+  inpEmp?.addEventListener("input", syncChips);
 
   const close = () => {
     window.removeEventListener("keydown", onKey, true);
@@ -177,6 +210,7 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAb
 
   const confirmar = async () => {
     const novoNome = String(inp?.value || "").trim();
+    const novaEmpresa = String(inpEmp?.value || "").trim();
     if (!novoNome) {
       emit("toast", { msg: "Digite um nome para o cliente.", type: "warn" });
       inp?.focus();
@@ -188,6 +222,7 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAb
       if (isProjetoAberto) {
         const oldName = String(state.projeto.cliente || state.projeto.orcamento?.cliente || "").trim();
         state.projeto.cliente = novoNome;
+        state.projeto.empresa = novaEmpresa;
         if (sincronizar) {
           if (state.projeto.orcamento) state.projeto.orcamento.cliente = novoNome;
           if (state.projeto.contrato && (!state.projeto.contrato.nome || state.projeto.contrato.nome === oldName)) {
@@ -220,10 +255,10 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAb
           renderClientesHome();
         }
       } else if (id) {
-        const res = await cloudRenameProjeto(id, novoNome, sincronizar);
+        const res = await cloudRenameProjeto(id, novoNome, sincronizar, novaEmpresa);
         if (!res.ok) {
-          emit("toast", { msg: res.error || "Não foi possível alterar o nome.", type: "err" });
-          if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar nome"; }
+          emit("toast", { msg: res.error || "Não foi possível salvar.", type: "err" });
+          if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar"; }
           return;
         }
         if (state.hasProject && state.cloudProjectId === id && res.projeto) {
@@ -234,10 +269,11 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAb
         renderClientesHome();
       }
       close();
-      emit("toast", { msg: `Nome atualizado para "${novoNome}".`, type: "ok" });
+      const empTxt = novaEmpresa ? ` • ${novaEmpresa}` : "";
+      emit("toast", { msg: `Cliente atualizado: "${novoNome}"${empTxt}.`, type: "ok" });
     } catch (err) {
-      emit("toast", { msg: "Erro ao alterar nome: " + (err?.message || err), type: "err" });
-      if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar nome"; }
+      emit("toast", { msg: "Erro ao salvar: " + (err?.message || err), type: "err" });
+      if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar"; }
     }
   };
 
@@ -245,7 +281,13 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAb
   inp?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); confirmar(); }
   });
-  setTimeout(() => { inp?.focus(); inp?.select(); }, 30);
+  inpEmp?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); confirmar(); }
+  });
+  setTimeout(() => {
+    if (focoEmpresa && inpEmp) { inpEmp.focus(); inpEmp.select(); }
+    else { inp?.focus(); inp?.select(); }
+  }, 30);
 }
 
 export async function renderClientesHome() {
@@ -271,6 +313,7 @@ export async function renderClientesHome() {
           <span>Projetos Recentes</span>
           <span class="badge-chip" id="cli-hint-tabs">Dica: use "Nova guia" para trabalhar em vários clientes ao mesmo tempo</span>
         </div>
+        <div id="cli-emp-filter" class="emp-filter-bar" style="display:none;"></div>
         <div id="cli-list-wrap" class="clientes-grid">
           <div class="empty-state"><span>Carregando projetos recentes...</span></div>
         </div>
@@ -298,6 +341,7 @@ export async function renderClientesHome() {
       getOpenTaskCountsByClient().catch(() => ({ byId: {}, byName: {} }))
     ]);
     const lista = listaRaw || [];
+    _clientesListCache = lista;
     if (!wrap) return;
     if (!lista.length) {
       wrap.innerHTML = `
@@ -308,14 +352,72 @@ export async function renderClientesHome() {
       return;
     }
 
-    wrap.innerHTML = lista.map((p, idx) => {
+    // Barra de filtro rápido por empresa (DF, Studio Z, Meu, extras, Sem empresa)
+    const filterBar = document.getElementById("cli-emp-filter");
+    const extrasLista = lista.map(x => String(x.empresa || "").trim()).filter(Boolean);
+    const empOpts = getEmpresasOrigemOptions(state.config, extrasLista);
+    const countByEmp = new Map();
+    let countSemEmp = 0;
+    for (const p of lista) {
+      const k = _normEmp(p.empresa);
+      if (!k) countSemEmp += 1;
+      else countByEmp.set(k, (countByEmp.get(k) || 0) + 1);
+    }
+    if (filterBar) {
+      filterBar.style.display = "flex";
+      const btns = [
+        `<button type="button" class="emp-filter-btn ${filtroEmpresaClientes === "todas" ? "active" : ""}" data-emp-filter="todas">Todas (${lista.length})</button>`
+      ];
+      for (const opt of empOpts) {
+        const k = _normEmp(opt);
+        const cnt = countByEmp.get(k) || 0;
+        const meta = getEmpresaTagMeta(opt);
+        const active = filtroEmpresaClientes === k;
+        const styleStr = active && meta ? `background:${meta.bg};color:${meta.color};border-color:${meta.border};` : "";
+        btns.push(`<button type="button" class="emp-filter-btn ${active ? "active" : ""}" data-emp-filter="${escapeHtml(k)}" style="${styleStr}">${escapeHtml(opt)} (${cnt})</button>`);
+      }
+      if (countSemEmp > 0) {
+        btns.push(`<button type="button" class="emp-filter-btn ${filtroEmpresaClientes === "__sem__" ? "active" : ""}" data-emp-filter="__sem__">Sem empresa (${countSemEmp})</button>`);
+      }
+      filterBar.innerHTML = btns.join("");
+      filterBar.querySelectorAll(".emp-filter-btn").forEach(b => {
+        b.addEventListener("click", () => {
+          filtroEmpresaClientes = b.dataset.empFilter || "todas";
+          renderClientesHome();
+        });
+      });
+    }
+
+    const listaFiltrada = lista.filter(p => {
+      if (filtroEmpresaClientes === "todas") return true;
+      const k = _normEmp(p.empresa);
+      if (filtroEmpresaClientes === "__sem__") return !k;
+      return k === filtroEmpresaClientes;
+    });
+
+    if (!listaFiltrada.length) {
+      wrap.innerHTML = `
+        <div class="empty-state" style="grid-column:1 / -1;">
+          ${iconSvg("users")}
+          <span>Nenhum cliente encontrado para este filtro de empresa.</span>
+        </div>`;
+      return;
+    }
+
+    wrap.innerHTML = listaFiltrada.map((p, idx) => {
       const urlNovaGuia = state.cloudMode
         ? `/?projetoId=${encodeURIComponent(p.id || p.path)}`
         : `/?projeto=${encodeURIComponent(p.path)}`;
       const statusBadge = p.existe
         ? `<span class="pill-tag pill-ok">${state.cloudMode ? "Nuvem" : "Pronto"}</span>`
         : `<span class="pill-tag pill-warn">Pasta não encontrada</span>`;
-      const normName = String(p.cliente || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const empMeta = getEmpresaTagMeta(p.empresa);
+      const empTagHtml = empMeta
+        ? `<button type="button" class="emp-tag cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" style="color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};" title="Clique para alterar a empresa">${escapeHtml(empMeta.label)}</button>`
+        : (state.cloudMode
+          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa (DF, Studio Z ou Meu)">+ Empresa</button>`
+          : "");
+      const normName = _normEmp(p.cliente);
       const pendCount = Math.max(
         pendMap?.byId?.[p.id || ""] || 0,
         pendMap?.byName?.[normName] || 0
@@ -334,6 +436,7 @@ export async function renderClientesHome() {
             ${statusBadge}
           </div>
           <div class="cliente-card-meta">
+            ${empTagHtml}
             <span class="pill-tag">${Number(p.slidesCount || 0)} slides</span>
             <span class="pill-tag">${Number(p.orcamentoCount || 0)} itens no orçamento</span>
             <span class="pill-tag">${Number(p.pranchasCount || 0)} pranchas</span>
@@ -342,11 +445,24 @@ export async function renderClientesHome() {
           <div class="cliente-card-actions">
             <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.id || p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
             <a href="${escapeHtml(urlNovaGuia)}" target="_blank" rel="noopener" class="btn-outline btn-sm cli-tab-btn" style="text-decoration:none;">${iconSvg("externalLink")}<span>Nova guia</span></a>
-            ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="Alterar nome do cliente">${iconSvg("edit")}</button>` : ""}
+            ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" title="Alterar nome ou empresa">${iconSvg("edit")}</button>` : ""}
             <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(p.id || p.path)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
           </div>
         </article>`;
     }).join("");
+
+    wrap.querySelectorAll(".cli-emp-tag").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        abrirModalRenomearCliente({
+          id: btn.dataset.id || "",
+          nomeAtual: btn.dataset.nome || "",
+          empresaAtual: btn.dataset.empresa || "",
+          isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || ""),
+          focoEmpresa: true
+        });
+      });
+    });
 
     wrap.querySelectorAll(".cli-pend-btn").forEach(btn => {
       btn.addEventListener("click", (e) => {
@@ -363,6 +479,7 @@ export async function renderClientesHome() {
         abrirModalRenomearCliente({
           id: btn.dataset.id || "",
           nomeAtual: btn.dataset.nome || "",
+          empresaAtual: btn.dataset.empresa || "",
           isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || "")
         });
       });
@@ -395,11 +512,27 @@ export function abrirModalNovoCliente() {
   const modal = document.getElementById("modal-novo-cliente");
   if (!modal) return;
   const inpCli = document.getElementById("nc-cliente");
+  const inpEmp = document.getElementById("nc-empresa");
   const inpPasta = document.getElementById("nc-pasta");
   const pastaWrap = document.getElementById("nc-pasta-wrap");
   if (inpCli) inpCli.value = "";
+  if (inpEmp) inpEmp.value = "";
   if (inpPasta) inpPasta.value = "";
   if (pastaWrap) pastaWrap.style.display = state.cloudMode ? "none" : "";
+  const syncNcChips = () => {
+    const cur = _normEmp(inpEmp?.value || "");
+    modal.querySelectorAll("#nc-empresa-chips .emp-quick-chip").forEach(b => {
+      b.classList.toggle("active", Boolean(cur && _normEmp(b.dataset.emp || "") === cur));
+    });
+  };
+  modal.querySelectorAll("#nc-empresa-chips .emp-quick-chip").forEach(b => {
+    b.onclick = () => {
+      if (inpEmp) inpEmp.value = b.dataset.emp || "";
+      syncNcChips();
+    };
+  });
+  if (inpEmp) inpEmp.oninput = syncNcChips;
+  syncNcChips();
   modal.classList.add("open");
   inpCli?.focus();
 
@@ -420,6 +553,7 @@ export function abrirModalNovoCliente() {
   btnCancel.onclick = () => modal.classList.remove("open");
   btnCreate.onclick = async () => {
     const cliente = (inpCli?.value || "").trim();
+    const empresa = (inpEmp?.value || "").trim();
     const pasta = (inpPasta?.value || "").trim();
     if (!cliente) {
       emit("toast", { msg: "Informe o nome do cliente.", type: "warn" });
@@ -436,8 +570,8 @@ export function abrirModalNovoCliente() {
     btnCreate.textContent = "Criando...";
     try {
       const res = state.cloudMode
-        ? await cloudCreateProjeto(cliente)
-        : await criarNovoProjetoAPI(cliente, pasta);
+        ? await cloudCreateProjeto(cliente, null, empresa)
+        : await criarNovoProjetoAPI(cliente, pasta, empresa);
       if (!res.ok) {
         emit("toast", { msg: res.error || "Erro ao criar projeto.", type: "err" });
         return;
