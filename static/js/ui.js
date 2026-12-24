@@ -32,6 +32,7 @@ export function injectStaticIcons() {
     ["btn-importar-promob", "upload", "Importar do Promob"],
     ["btn-toggle-nav", "panelLeft", null],
     ["btn-close-nav-mobile", "x", null],
+    ["btn-rename-cliente", "edit", "Alterar nome"],
     ["btn-hero-new-sheet", "plus", "Nova prancha"],
     ["btn-mode-select", "pointer", "Selecionar"],
     ["btn-mode-cota", "ruler", "Cota"],
@@ -332,6 +333,7 @@ export function updateHeaderAndStatusBar() {
 
   // Badge do cliente no header
   const badge = document.getElementById("project-badge");
+  const btnRename = document.getElementById("btn-rename-cliente");
   if (badge) {
     if (state.hasProject) {
       badge.textContent = state.projeto.orcamento?.cliente || state.projeto.cliente || "Projeto sem título";
@@ -340,6 +342,9 @@ export function updateHeaderAndStatusBar() {
     } else {
       badge.textContent = "Nenhum cliente aberto";
     }
+  }
+  if (btnRename) {
+    btnRename.style.display = state.hasProject ? "inline-flex" : "none";
   }
 
   // Status de salvamento

@@ -314,6 +314,29 @@ export async function cloudSaveProjeto(id, projeto) {
   return { ok: true, id: rows[0].id, path: rows[0].id };
 }
 
+export async function cloudRenameProjeto(id, novoNome, sincronizarDocs = true) {
+  const nome = String(novoNome || "").trim();
+  if (!id || !nome) return { ok: false, error: "Informe um nome válido." };
+  const got = await cloudGetProjeto(id);
+  if (!got.ok || !got.projeto) return got;
+  const proj = got.projeto;
+  const oldName = String(proj.cliente || proj.orcamento?.cliente || "").trim();
+  proj.cliente = nome;
+  if (sincronizarDocs) {
+    if (proj.orcamento) proj.orcamento.cliente = nome;
+    if (proj.contrato && (!proj.contrato.nome || proj.contrato.nome === oldName)) {
+      proj.contrato.nome = nome;
+    }
+    for (const p of (proj.pranchas || [])) {
+      if (p?.carimbo && (!p.carimbo.cliente || p.carimbo.cliente === oldName)) {
+        p.carimbo.cliente = nome;
+      }
+    }
+  }
+  await cloudSaveProjeto(id, proj);
+  return { ok: true, projeto: proj };
+}
+
 export async function cloudDeleteProjeto(id) {
   await sbRest(`projetos?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
   return { ok: true };

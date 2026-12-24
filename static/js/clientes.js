@@ -20,7 +20,8 @@ import {
   cloudDeleteProjeto,
   cloudGetProjeto,
   cloudListProjetos,
-  cloudPreloadSignedUrls
+  cloudPreloadSignedUrls,
+  cloudRenameProjeto
 } from "./cloud.js";
 import { resetApresentacaoCache } from "./apresentacao.js";
 import { ensureDocStructures, setActiveTab } from "./documentos.js";
@@ -129,6 +130,124 @@ export function fecharProjetoParaHome() {
   }
 }
 
+export function abrirModalRenomearCliente({ id = "", nomeAtual = "", isProjetoAberto = true } = {}) {
+  document.getElementById("modal-rename-cliente")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.id = "modal-rename-cliente";
+  backdrop.className = "modal-backdrop open";
+  backdrop.innerHTML = `
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <h3>Alterar nome do cliente</h3>
+        <button type="button" class="btn-icon-plain" id="ren-cli-x" aria-label="Fechar">${iconSvg("x")}</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <label class="fld">
+          <span>Novo nome do cliente</span>
+          <input type="text" id="ren-cli-nome" value="${escapeHtml(nomeAtual || "")}" placeholder="Ex.: Condomínio — Arq. Giovana Rossatto">
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="ren-cli-sync" checked>
+          <span>Atualizar também no Orçamento, Contrato e Detalhamento</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-outline btn-sm" id="ren-cli-cancel">Cancelar</button>
+        <button type="button" class="btn-primary btn-sm" id="ren-cli-save">Salvar nome</button>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const inp = backdrop.querySelector("#ren-cli-nome");
+  const chkSync = backdrop.querySelector("#ren-cli-sync");
+  const btnSave = backdrop.querySelector("#ren-cli-save");
+
+  const close = () => {
+    window.removeEventListener("keydown", onKey, true);
+    backdrop.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  window.addEventListener("keydown", onKey, true);
+
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+  backdrop.querySelector("#ren-cli-x")?.addEventListener("click", close);
+  backdrop.querySelector("#ren-cli-cancel")?.addEventListener("click", close);
+
+  const confirmar = async () => {
+    const novoNome = String(inp?.value || "").trim();
+    if (!novoNome) {
+      emit("toast", { msg: "Digite um nome para o cliente.", type: "warn" });
+      inp?.focus();
+      return;
+    }
+    const sincronizar = !!chkSync?.checked;
+    if (btnSave) { btnSave.disabled = true; btnSave.textContent = "Salvando..."; }
+    try {
+      if (isProjetoAberto) {
+        const oldName = String(state.projeto.cliente || state.projeto.orcamento?.cliente || "").trim();
+        state.projeto.cliente = novoNome;
+        if (sincronizar) {
+          if (state.projeto.orcamento) state.projeto.orcamento.cliente = novoNome;
+          if (state.projeto.contrato && (!state.projeto.contrato.nome || state.projeto.contrato.nome === oldName)) {
+            state.projeto.contrato.nome = novoNome;
+          }
+          for (const p of (state.projeto.pranchas || [])) {
+            if (p?.carimbo && (!p.carimbo.cliente || p.carimbo.cliente === oldName)) {
+              p.carimbo.cliente = novoNome;
+            }
+          }
+        }
+        atualizarTituloPagina();
+        emit("statusChanged");
+        emit("renderAll");
+        setDirty(true);
+        await salvarProjetoSilencioso();
+        if (state.activeTab === "orcamento") {
+          const orcInp = document.getElementById("orc-cliente");
+          if (orcInp && sincronizar) {
+            orcInp.value = novoNome;
+            orcInp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        } else if (state.activeTab === "contrato") {
+          const conInp = document.getElementById("con-nome");
+          if (conInp && sincronizar && (!conInp.value || conInp.value === oldName)) {
+            conInp.value = novoNome;
+            conInp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        } else if (state.activeTab === "clientes") {
+          renderClientesHome();
+        }
+      } else if (id) {
+        const res = await cloudRenameProjeto(id, novoNome, sincronizar);
+        if (!res.ok) {
+          emit("toast", { msg: res.error || "Não foi possível alterar o nome.", type: "err" });
+          if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar nome"; }
+          return;
+        }
+        if (state.hasProject && state.cloudProjectId === id && res.projeto) {
+          state.projeto = res.projeto;
+          atualizarTituloPagina();
+          emit("statusChanged");
+        }
+        renderClientesHome();
+      }
+      close();
+      emit("toast", { msg: `Nome atualizado para "${novoNome}".`, type: "ok" });
+    } catch (err) {
+      emit("toast", { msg: "Erro ao alterar nome: " + (err?.message || err), type: "err" });
+      if (btnSave) { btnSave.disabled = false; btnSave.textContent = "Salvar nome"; }
+    }
+  };
+
+  btnSave?.addEventListener("click", confirmar);
+  inp?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); confirmar(); }
+  });
+  setTimeout(() => { inp?.focus(); inp?.select(); }, 30);
+}
+
 export async function renderClientesHome() {
   const root = document.getElementById("view-clientes");
   if (!root) return;
@@ -223,6 +342,7 @@ export async function renderClientesHome() {
           <div class="cliente-card-actions">
             <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.id || p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
             <a href="${escapeHtml(urlNovaGuia)}" target="_blank" rel="noopener" class="btn-outline btn-sm cli-tab-btn" style="text-decoration:none;">${iconSvg("externalLink")}<span>Nova guia</span></a>
+            ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="Alterar nome do cliente">${iconSvg("edit")}</button>` : ""}
             <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(p.id || p.path)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
           </div>
         </article>`;
@@ -237,6 +357,15 @@ export async function renderClientesHome() {
 
     wrap.querySelectorAll(".cli-open-btn").forEach(btn => {
       btn.addEventListener("click", () => abrirClienteNoEditor(btn.dataset.path));
+    });
+    wrap.querySelectorAll(".cli-rename-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        abrirModalRenomearCliente({
+          id: btn.dataset.id || "",
+          nomeAtual: btn.dataset.nome || "",
+          isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || "")
+        });
+      });
     });
     wrap.querySelectorAll(".cli-rm-btn").forEach(btn => {
       btn.addEventListener("click", async () => {

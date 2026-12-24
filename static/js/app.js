@@ -14,7 +14,7 @@ import {
 } from "./ui.js";
 import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, setActiveTab } from "./documentos.js";
 import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
-import { abrirModalImportarPromob, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
+import { abrirModalImportarPromob, abrirModalRenomearCliente, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
 import { cloudSignIn, cloudSignUp, cloudSignOut, cloudCheckMembership } from "./cloud.js";
 import { refreshGestaoBadges } from "./gestao.js";
 
@@ -64,6 +64,14 @@ function wireToolbarAndInputs() {
   document.getElementById("btn-abrir").onclick = () => document.getElementById("file-json").click();
   document.getElementById("btn-salvar").onclick = () => salvarProjeto();
   document.getElementById("btn-exportar-pdf").onclick = () => exportarPdfComProgresso(buildOfflinePrintPages);
+  document.getElementById("btn-rename-cliente")?.addEventListener("click", () => {
+    if (!state.hasProject) return;
+    abrirModalRenomearCliente({
+      id: state.cloudProjectId || "",
+      nomeAtual: state.projeto.orcamento?.cliente || state.projeto.cliente || "",
+      isProjetoAberto: true
+    });
+  });
   const btnImportPromob = document.getElementById("btn-importar-promob");
   if (btnImportPromob) btnImportPromob.onclick = () => abrirModalImportarPromob();
   const btnEmptyPromob = document.getElementById("btn-empty-importar-promob");

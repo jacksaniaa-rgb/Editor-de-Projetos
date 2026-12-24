@@ -374,12 +374,18 @@ class handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/importar-orcamento-arquivo":
-                body = self._read_json()
                 filename = str(body.get("filename") or "orcamento.xlsx")
-                b64 = str(body.get("dataBase64") or "")
+                b64 = str(body.get("dataBase64") or "").strip()
                 if "," in b64:
-                    b64 = b64.split(",", 1)[1]
-                raw = base64.b64decode(b64) if b64 else b""
+                    b64 = b64.split(",", 1)[1].strip()
+                if not b64:
+                    self._send_json({"ok": False, "error": "Arquivo vazio ou inválido."}, 400)
+                    return
+                try:
+                    raw = base64.b64decode(b64)
+                except Exception:
+                    self._send_json({"ok": False, "error": "Não foi possível decodificar o arquivo enviado."}, 400)
+                    return
                 res = orcimp.importar_orcamento_arquivo(raw, filename)
                 self._send_json(res)
                 return

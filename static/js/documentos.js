@@ -2054,9 +2054,16 @@ export function renderOrcamento() {
   document.getElementById("orc-cliente")?.addEventListener("input", (e) => {
     const oldCli = orc.cliente;
     orc.cliente = e.target.value;
+    if (!state.projeto.cliente || state.projeto.cliente === oldCli) {
+      state.projeto.cliente = orc.cliente;
+    }
     if (state.projeto.contrato && (!state.projeto.contrato.nome || state.projeto.contrato.nome === oldCli)) {
       state.projeto.contrato.nome = orc.cliente;
     }
+    if (state.hasProject) {
+      document.title = `${orc.cliente.trim() || state.projeto.cliente || "Cliente"} — StudioPlano`;
+    }
+    emit("statusChanged");
     updateOrcPreview();
     touchProjeto();
   });
