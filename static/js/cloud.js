@@ -582,6 +582,7 @@ export async function cloudSaveAtividade(item) {
     titulo: String(item.titulo || "").trim(),
     status: item.status || "a_fazer",
     prioridade: item.prioridade || "media",
+    data_recebimento: item.data_recebimento || null,
     prazo: item.prazo || null,
     responsavel: String(item.responsavel || "").trim(),
     observacoes: String(item.observacoes || ""),

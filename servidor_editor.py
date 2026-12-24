@@ -1344,6 +1344,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                         "titulo": str(raw.get("titulo") or "").strip(),
                         "status": status_val,
                         "prioridade": prio_val,
+                        "data_recebimento": str(raw.get("data_recebimento") or "").strip() or None,
                         "prazo": str(raw.get("prazo") or "").strip() or None,
                         "responsavel": str(raw.get("responsavel") or "").strip(),
                         "observacoes": str(raw.get("observacoes") or ""),

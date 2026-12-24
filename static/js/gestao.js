@@ -107,6 +107,7 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
     projetoId: null,
     status: "a_fazer",
     prioridade: "media",
+    dataRecebimento: hojeISO(),
     prazo: null
   };
   if (!norm) return out;
@@ -123,19 +124,29 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
     out.prioridade = "baixa";
   }
 
-  // 2) Prazo natural (pt-BR)
+  // 2) Recebimento e Prazo natural (pt-BR)
   const hoje = new Date();
   hoje.setHours(0, 0, 0, 0);
   const fmtIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  if (/\bdepois de amanha\b/.test(norm)) {
+  out.dataRecebimento = fmtIso(hoje);
+  let normParaPrazo = norm;
+  if (/\brecebid?[oa]?\s+ontem\b/.test(norm)) {
+    const dRec = new Date(hoje);
+    dRec.setDate(dRec.getDate() - 1);
+    out.dataRecebimento = fmtIso(dRec);
+    normParaPrazo = norm.replace(/\brecebid?[oa]?\s+ontem\b/g, " ");
+  } else if (/\brecebid?[oa]?\s+hoje\b/.test(norm)) {
+    normParaPrazo = norm.replace(/\brecebid?[oa]?\s+hoje\b/g, " ");
+  }
+  if (/\bdepois de amanha\b/.test(normParaPrazo)) {
     const d = new Date(hoje); d.setDate(d.getDate() + 2); out.prazo = fmtIso(d);
-  } else if (/\bamanha\b/.test(norm)) {
+  } else if (/\bamanha\b/.test(normParaPrazo)) {
     const d = new Date(hoje); d.setDate(d.getDate() + 1); out.prazo = fmtIso(d);
-  } else if (/\bhoje\b/.test(norm)) {
+  } else if (/\bhoje\b/.test(normParaPrazo)) {
     out.prazo = fmtIso(hoje);
   } else {
-    const mDate = norm.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
-    const mDia = norm.match(/\bdia\s+(\d{1,2})\b/);
+    const mDate = normParaPrazo.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+    const mDia = normParaPrazo.match(/\bdia\s+(\d{1,2})\b/);
     if (mDate) {
       const dd = Number(mDate[1]);
       const mm = Number(mDate[2]);
@@ -154,7 +165,7 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
     } else {
       const diasSem = { domingo: 0, segunda: 1, terca: 2, quarta: 3, quinta: 4, sexta: 5, sabado: 6 };
       for (const [nomeDia, dow] of Object.entries(diasSem)) {
-        if (new RegExp(`\\b${nomeDia}(?:-feira|\\s+feira)?\\b`).test(norm)) {
+        if (new RegExp(`\\b${nomeDia}(?:-feira|\\s+feira)?\\b`).test(normParaPrazo)) {
           let diff = (dow - hoje.getDay() + 7) % 7;
           if (diff === 0) diff = 7;
           const d = new Date(hoje); d.setDate(d.getDate() + diff);
@@ -286,6 +297,29 @@ function fmtPrazoCurto(iso) {
   const m = String(iso).slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return iso;
   return `${m[3]}/${m[2]}`;
+}
+
+export function diffDiasISO(isoStart, isoEnd) {
+  const m1 = String(isoStart || "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const m2 = String(isoEnd || "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m1 || !m2) return null;
+  const t1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const t2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  return Math.round((t2 - t1) / 86400000);
+}
+
+function resolverDataRecebimento(it) {
+  if (!it?.data_recebimento) return "";
+  return String(it.data_recebimento).slice(0, 10);
+}
+
+function fmtControlePrazoSub(it, hojeStr) {
+  if (!it?.prazo || it.status === "concluido") return "";
+  const d = diffDiasISO(hojeStr, String(it.prazo).slice(0, 10));
+  if (d === null) return "";
+  if (d < 0) return ` • atrasada ${Math.abs(d)}d`;
+  if (d === 0) return " • hoje";
+  return d === 1 ? " • falta 1d" : ` • faltam ${d}d`;
 }
 
 function isPrazoAtrasadoOuHoje(item) {
@@ -1296,7 +1330,7 @@ function buildAtivEditModalHtml() {
             </div>
             <input type="text" id="ativ-e-empresa" value="${escapeHtml(empVal)}" placeholder="DF, Studio Z, Meu ou outra...">
           </div>
-          <div class="doc-grid-3">
+          <div class="doc-grid-2">
             <label class="fld">
               <span>Status</span>
               <select id="ativ-e-status">
@@ -1309,8 +1343,14 @@ function buildAtivEditModalHtml() {
                 ${PRIO_ORDER.map(p => `<option value="${p}" ${it.prioridade === p ? "selected" : ""}>${PRIO_META[p].label}</option>`).join("")}
               </select>
             </label>
+          </div>
+          <div class="doc-grid-2">
             <label class="fld">
-              <span>Prazo</span>
+              <span>Data de Recebimento</span>
+              <input type="date" id="ativ-e-recebimento" value="${escapeHtml(it.data_recebimento ? String(it.data_recebimento).slice(0, 10) : "")}">
+            </label>
+            <label class="fld">
+              <span>Prazo de Entrega</span>
               <input type="date" id="ativ-e-prazo" value="${escapeHtml(it.prazo ? String(it.prazo).slice(0, 10) : "")}">
             </label>
           </div>
@@ -1497,9 +1537,22 @@ export async function renderAtividades(forceReload = false) {
                   ${pr.label}
                 </button>
               </td>
+              <td class="nowrap rec-col">
+                ${(() => {
+                  const recIso = resolverDataRecebimento(it);
+                  if (!recIso) return `<span style="color:var(--text-muted);font-size:12px;">—</span>`;
+                  const diasPass = !isDone ? diffDiasISO(recIso, hojeStr) : null;
+                  const subRec = diasPass !== null && diasPass >= 0 ? (diasPass === 0 ? " • hoje" : ` • há ${diasPass}d`) : "";
+                  const totPrazo = it.prazo ? diffDiasISO(recIso, String(it.prazo).slice(0, 10)) : null;
+                  const tip = totPrazo !== null
+                    ? `Recebido em ${fmtPrazoCurto(recIso)} • Prazo total: ${totPrazo} dia(s) (${fmtPrazoCurto(recIso)} → ${fmtPrazoCurto(it.prazo)})`
+                    : `Recebido em ${fmtPrazoCurto(recIso)}`;
+                  return `<span class="rec-badge" title="${escapeHtml(tip)}">${fmtPrazoCurto(recIso)}${subRec}</span>`;
+                })()}
+              </td>
               <td class="nowrap prazo-col">
                 ${it.prazo
-                  ? `<span class="prazo-badge ${atrasado ? "atrasado" : (hoje ? "hoje" : "")}">${iconSvg("calendar")} ${fmtPrazoCurto(it.prazo)}${atrasado ? " • atrasada" : (hoje ? " • hoje" : "")}</span>`
+                  ? `<span class="prazo-badge ${atrasado ? "atrasado" : (hoje ? "hoje" : "")}">${iconSvg("calendar")} ${fmtPrazoCurto(it.prazo)}${fmtControlePrazoSub(it, hojeStr)}</span>`
                   : `<span style="color:var(--text-muted);font-size:12px;">—</span>`}
               </td>
               <td class="nowrap resp-col">${escapeHtml(it.responsavel || "—")}</td>
@@ -1537,13 +1590,14 @@ export async function renderAtividades(forceReload = false) {
                       <th class="emp-col">Empresa</th>
                       <th class="status-col">Status</th>
                       <th class="prio-col">Prioridade</th>
-                      <th>Prazo</th>
+                      <th class="rec-col">Recebimento</th>
+                      <th class="prazo-col">Entrega</th>
                       <th>Responsável</th>
                       <th class="num">Ações</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy !== "cliente" ? 9 : 8}" class="empty-cell">Nenhuma pendência neste grupo.</td></tr>`}
+                    ${rowsHtml || `<tr><td colspan="${ativState.groupBy !== "cliente" ? 10 : 9}" class="empty-cell">Nenhuma pendência neste grupo.</td></tr>`}
                   </tbody>
                 </table>
               </div>` : ""}
@@ -1601,7 +1655,14 @@ export async function renderAtividades(forceReload = false) {
         <select id="ativ-q-prio" style="width:105px;">
           ${PRIO_ORDER.map(p => `<option value="${p}" ${p === "media" ? "selected" : ""}>${PRIO_META[p].label}</option>`).join("")}
         </select>
-        <input type="date" id="ativ-q-prazo" style="width:140px;" aria-label="Prazo">
+        <label class="quick-date-field" title="Data de recebimento do projeto">
+          <span>Receb.</span>
+          <input type="date" id="ativ-q-recebimento" value="${hojeStr}" aria-label="Data de recebimento">
+        </label>
+        <label class="quick-date-field" title="Prazo de entrega">
+          <span>Entrega</span>
+          <input type="date" id="ativ-q-prazo" aria-label="Prazo de entrega">
+        </label>
         <button type="submit" class="btn-primary btn-sm">+ Adicionar</button>
         <label class="voice-auto-lbl" title="Quando ligado, salva automaticamente assim que você terminar de falar">
           <input type="checkbox" id="ativ-voice-auto" ${ativState.voiceAutoSave ? "checked" : ""}>
@@ -1677,6 +1738,7 @@ function wireAtividadesEvents(root) {
     const qEmp = document.getElementById("ativ-q-empresa");
     const qSt = document.getElementById("ativ-q-status");
     const qPr = document.getElementById("ativ-q-prio");
+    const qRec = document.getElementById("ativ-q-recebimento");
     const qPz = document.getElementById("ativ-q-prazo");
 
     const rec = new SR();
@@ -1724,13 +1786,14 @@ function wireAtividadesEvents(root) {
       if (qEmp && parsed.empresa) qEmp.value = parsed.empresa;
       if (qSt && parsed.status !== "concluido") qSt.value = parsed.status;
       if (qPr) qPr.value = parsed.prioridade;
+      if (qRec && parsed.dataRecebimento) qRec.value = parsed.dataRecebimento;
       if (qPz && parsed.prazo) qPz.value = parsed.prazo;
 
       const resumoTags = [
         parsed.cliente ? `Cliente: ${parsed.cliente}` : "",
         parsed.empresa ? `Empresa: ${parsed.empresa}` : "",
         parsed.status !== "a_fazer" ? STATUS_ATIV[parsed.status].label : "",
-        parsed.prazo ? `Prazo: ${fmtPrazoCurto(parsed.prazo)}` : ""
+        parsed.prazo ? `Entrega: ${fmtPrazoCurto(parsed.prazo)}` : ""
       ].filter(Boolean).join(" · ");
 
       if (ativState.voiceAutoSave) {
@@ -1742,6 +1805,7 @@ function wireAtividadesEvents(root) {
             projeto_id: parsed.projetoId || null,
             status: parsed.status,
             prioridade: parsed.prioridade,
+            data_recebimento: parsed.dataRecebimento || hojeISO(),
             prazo: parsed.prazo || null,
             responsavel: state.cloudMember?.nome || "",
             observacoes: ""
@@ -1799,6 +1863,7 @@ function wireAtividadesEvents(root) {
       projeto_id: matchedProj ? (state.cloudMode ? matchedProj.id : (matchedProj.projetoId || null)) : null,
       status: root.querySelector("#ativ-q-status")?.value || "a_fazer",
       prioridade: root.querySelector("#ativ-q-prio")?.value || "media",
+      data_recebimento: root.querySelector("#ativ-q-recebimento")?.value || hojeISO(),
       prazo: root.querySelector("#ativ-q-prazo")?.value || null,
       responsavel: state.cloudMember?.nome || "",
       observacoes: ""
@@ -2005,6 +2070,7 @@ function wireAtividadesEvents(root) {
         responsavel: String(root.querySelector("#ativ-e-resp")?.value || "").trim(),
         status: root.querySelector("#ativ-e-status")?.value || "a_fazer",
         prioridade: root.querySelector("#ativ-e-prio")?.value || "media",
+        data_recebimento: root.querySelector("#ativ-e-recebimento")?.value || null,
         prazo: root.querySelector("#ativ-e-prazo")?.value || null,
         observacoes: root.querySelector("#ativ-e-obs")?.value || ""
       };
