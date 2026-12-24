@@ -665,6 +665,17 @@ export function ensureDocStructures() {
   if (!Array.isArray(orc.historico)) {
     orc.historico = [];
   }
+  (orc.itens || []).forEach(it => {
+    if (!it || typeof it !== "object") return;
+    if (it.valor !== "" && it.valor !== null && it.valor !== undefined) {
+      const nv = parseNumBR(it.valor);
+      if (nv > 0) it.valor = arredondarRealInteiro(nv);
+    }
+    if (it.valorManual !== "" && it.valorManual !== null && it.valorManual !== undefined) {
+      const nm = parseNumBR(it.valorManual);
+      if (nm > 0) it.valorManual = arredondarRealInteiro(nm);
+    }
+  });
   if (!orc.formasPagamento || typeof orc.formasPagamento !== "object") {
     orc.formasPagamento = createDefaultFormasPagamento();
   } else if (!Array.isArray(orc.formasPagamento.opcoes)) {
@@ -706,6 +717,12 @@ export function ensureDocStructures() {
   if (!Array.isArray(con.clausulas)) con.clausulas = cloneJson(cfg.contratoPadrao?.clausulas || []);
   if (!con.extras) con.extras = {};
   syncDatasAutomaticasDoc();
+}
+
+function arredondarRealInteiro(val) {
+  const v = Number(val || 0);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.floor((Math.round(v * 100) + 50) / 100);
 }
 
 function calcTotalItensOrcamento() {
@@ -973,11 +990,11 @@ function recalcularValorItem(it) {
     mdfComMargem = Math.max(0, parseNumBR(it.valorMarcenaria));
   }
 
-  const valorCalculado = round2(mdfComMargem + c.totalAcessorios);
+  const valorCalculado = arredondarRealInteiro(mdfComMargem + c.totalAcessorios);
   const totalCom1x = mdf1x !== null ? round2(mdf1x + c.totalAcessorios) : null;
 
   if (hasManual) {
-    it.valor = round2(Math.max(0, parseNumBR(it.valorManual)));
+    it.valor = arredondarRealInteiro(Math.max(0, parseNumBR(it.valorManual)));
   } else if (mdfBruto === null && mdfEmpty && c.totalAcessorios === 0) {
     it.valor = "";
   } else {
@@ -1053,9 +1070,9 @@ function calcResumoInternoOrcamento() {
 
     const brutoLine = hasMdfBruto ? Math.max(0, parseNumBR(it.valorMdfBruto)) : base;
     const mdf1xLine = hasMdfBruto ? calcMdfComMargem(it.valorMdfBruto, m.pct1, 0) : base;
-    const calcLine = round2(base + c.totalAcessorios);
+    const calcLine = arredondarRealInteiro(base + c.totalAcessorios);
     const com1xLine = round2(mdf1xLine + c.totalAcessorios);
-    const finalLine = parseNumBR(it.valor);
+    const finalLine = arredondarRealInteiro(parseNumBR(it.valor));
 
     totalMdf += base;
     totalMdfBruto += brutoLine;
@@ -2188,6 +2205,25 @@ export function renderOrcamento() {
           const num = parseNumBR(it.valor);
           valHint.textContent = num > 0 ? formatarBRL(num) : "Sem valor";
         }
+        syncContratoTotalsFromOrcamento();
+        updateTotalOrcUi();
+        updateOrcPreview();
+        touchProjeto();
+      });
+      el.addEventListener("blur", () => {
+        if (el.readOnly || el.value === "") return;
+        const i = Number(el.dataset.idx);
+        const it = orc.itens[i];
+        const num = parseFloat(el.value);
+        if (!Number.isFinite(num) || num <= 0) return;
+        const arr = arredondarRealInteiro(num);
+        if (arr === num) return;
+        el.value = String(arr);
+        it.valor = arr;
+        if (calcAcessoriosItem(it).totalAcessorios === 0) it.valorMarcenaria = arr;
+        const card = el.closest(".doc-item-card");
+        const valHint = card?.querySelector(".orc-it-valor-hint");
+        if (valHint) valHint.textContent = formatarBRL(arr);
         syncContratoTotalsFromOrcamento();
         updateTotalOrcUi();
         updateOrcPreview();
@@ -3744,6 +3780,19 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
         if (nEl) { nEl.focus(); nEl.value = caretVal; }
       }
     }
+  }));
+  root.querySelectorAll(".oc-final").forEach(el => el.addEventListener("blur", () => {
+    if (el.value === "") return;
+    const i = Number(el.dataset.idx);
+    const it = orc.itens[i];
+    const num = parseFloat(el.value);
+    if (!Number.isFinite(num) || num <= 0) return;
+    const arr = arredondarRealInteiro(num);
+    if (arr === num) return;
+    el.value = String(arr);
+    it.valorManual = arr;
+    it.valor = arr;
+    syncRowDom(i, true);
   }));
   root.querySelectorAll(".oc-reset-manual").forEach(btn => btn.addEventListener("click", () => {
     const i = Number(btn.dataset.idx);

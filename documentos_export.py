@@ -993,7 +993,7 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
         val_raw = it.get("valor")
         cell_val = ws.cell(cur_row, 4)
         if val_raw is not None and str(val_raw).strip() != "":
-            cell_val.value = float(val_raw)
+            cell_val.value = _arredondar_real_inteiro_py(val_raw)
         else:
             cell_val.value = 0.0
         cell_val.number_format = '"R$" * #,##0.00'
@@ -1033,7 +1033,7 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
     for c in range(1, 5):
         ws.cell(cur_row, c).border = gold_border
     tot_row = cur_row
-    total_soma_xl = sum(float(it.get("valor") or 0.0) for it in itens)
+    total_soma_xl = sum(_arredondar_real_inteiro_py(it.get("valor")) for it in itens)
     cur_row += 1
 
     # Bloco opcional: Formas de pagamentos (com fórmulas reais do Excel)
@@ -1239,7 +1239,7 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
         ty_desc = y + (rh - desc_h) / 2.0
         _draw_wrapped_lines(page, ML + pad_x, ty_desc, wrapped, fs_body, lh_body)
 
-        val = float(it.get("valor") or 0.0)
+        val = _arredondar_real_inteiro_py(it.get("valor"))
         total_soma += val
         val_txt = formatar_brl(val)
         vy_val = y + (rh - lh_body) / 2.0
@@ -2088,6 +2088,14 @@ def _parse_num_br_py(val: Any) -> float:
         return 0.0
 
 
+def _arredondar_real_inteiro_py(valor: Any) -> float:
+    v = _parse_num_br_py(valor)
+    if v <= 0.0:
+        return 0.0
+    cents = int(round(v * 100.0))
+    return float((cents + 50) // 100)
+
+
 def _fmt_num_br_py(val: float, decimals: int = 1) -> str:
     return f"{val:,.{decimals}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
@@ -2249,14 +2257,14 @@ def gerar_custos_pdf(projeto: dict[str, Any], config: dict[str, Any], project_di
             mdf_1x = mdf_com_marg
             bruto_line = mdf_com_marg
 
-        calc_line = round(mdf_com_marg + acess_line, 2)
+        calc_line = _arredondar_real_inteiro_py(mdf_com_marg + acess_line)
         com_1x_line = round(mdf_1x + acess_line, 2)
 
         if has_manual:
-            final_line = round(max(0.0, _parse_num_br_py(it.get("valorManual"))), 2)
+            final_line = _arredondar_real_inteiro_py(it.get("valorManual"))
             qtd_manuais += 1
         elif it.get("valor") not in (None, "") and str(it.get("valor")).strip() != "":
-            final_line = round(max(0.0, _parse_num_br_py(it.get("valor"))), 2)
+            final_line = _arredondar_real_inteiro_py(it.get("valor"))
         else:
             final_line = calc_line
 
