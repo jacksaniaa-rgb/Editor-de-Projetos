@@ -2418,7 +2418,7 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
     }
     const importados = Array.isArray(res.itens) ? res.itens : [];
     if (!importados.length) {
-      const av = (res.avisos || []).join(" ") || "Nenhum ambiente com valor foi encontrado.";
+      const av = (res.avisos || []).join(" ") || "Nenhum ambiente foi encontrado neste arquivo.";
       emit("toast", { msg: av, type: "warn" });
       return;
     }
@@ -2450,15 +2450,19 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
         orc.validadeDias = Number(res.validadeDias) || 7;
       }
 
-      const novosItens = importados.map(it => ({
-        id: uid("item"),
-        ambiente: it.ambiente || it.titulo || "Ambiente",
-        titulo: it.titulo || it.ambiente || "Ambiente",
-        descricao: it.descricao || "",
-        valor: round2(parseNumBR(it.valor)),
-        valorMarcenaria: round2(parseNumBR(it.valor)),
-        quantidade: Math.max(1, parseInt(it.quantidade || 1, 10) || 1)
-      }));
+      const novosItens = importados.map(it => {
+        const vNum = round2(parseNumBR(it.valor));
+        return {
+          id: uid("item"),
+          ambiente: it.ambiente || it.titulo || "Ambiente",
+          titulo: it.titulo || it.ambiente || "Ambiente",
+          descricao: it.descricao || "",
+          valor: vNum > 0 ? vNum : "",
+          valorMarcenaria: vNum > 0 ? vNum : 0,
+          aCotar: vNum <= 0 || !!it.aCotar,
+          quantidade: Math.max(1, parseInt(it.quantidade || 1, 10) || 1)
+        };
+      });
 
       if (modo === "adicionar") {
         orc.itens = [...(orc.itens || []), ...novosItens];
@@ -2470,7 +2474,9 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
       touchProjeto();
       renderOrcamento();
       emit("toast", {
-        msg: `${novosItens.length} ambiente(s) importado(s) de ${res.filename} (${formatarBRL(res.total)}).`,
+        msg: Number(res.total || 0) > 0
+          ? `${novosItens.length} ambiente(s) importado(s) de ${res.filename} (${formatarBRL(res.total)}).`
+          : `${novosItens.length} ambiente(s) importado(s) de ${res.filename} (sem valores — prontos para precificar).`,
         type: "ok"
       });
     };
@@ -2496,7 +2502,7 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
           <button type="button" class="btn-outline btn-sm" id="imp-prev-close">Fechar</button>
         </div>
         <div class="modal-msg" style="margin:6px 0 10px;">
-          Encontramos <b>${importados.length} ambiente(s)</b> totalizando <b>${formatarBRL(res.total)}</b>${res.cliente ? ` · Cliente no arquivo: <b>${escapeHtml(res.cliente)}</b>` : ""}.
+          Encontramos <b>${importados.length} ambiente(s)</b> ${Number(res.total || 0) > 0 ? `totalizando <b>${formatarBRL(res.total)}</b>` : `(sem valores preenchidos ainda)`}${res.cliente ? ` · Cliente no arquivo: <b>${escapeHtml(res.cliente)}</b>` : ""}.
         </div>
         <div class="orc-import-preview-wrap">
           <table class="orc-rev-items-table">
@@ -2506,7 +2512,7 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
                 <tr>
                   <td style="white-space:nowrap;"><b>${escapeHtml(it.titulo || it.ambiente || "")}</b></td>
                   <td style="color:var(--text-muted);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.descricao || "—")}</td>
-                  <td class="num" style="white-space:nowrap;"><b>${formatarBRL(it.valor)}</b></td>
+                  <td class="num" style="white-space:nowrap;">${Number(it.valor || 0) > 0 ? `<b>${formatarBRL(it.valor)}</b>` : `<span class="pill-tag pill-warn">Sem valor</span>`}</td>
                 </tr>`).join("")}
             </tbody>
           </table>

@@ -194,31 +194,113 @@ def _extrair_metadados(full_text: str) -> tuple[str, str, int | None]:
     return cliente, data_str, validade
 
 
-def _make_item(titulo: str, descricao: str, valor: float, quantidade: int = 1) -> dict[str, Any]:
+_NOISE_KEYWORDS = (
+    "cnpj",
+    "cpf",
+    "cliente:",
+    "rua ",
+    "av.",
+    "avenida ",
+    "bairro",
+    "telefone",
+    "rondonópolis",
+    "rondonopolis",
+    "mato grosso",
+    "dário fernandes",
+    "dario fernandes",
+    "móveis planejados",
+    "moveis planejados",
+    "válido por",
+    "valido por",
+    "orçamento válido",
+    "orcamento valido",
+    "dados da conta",
+    "agência",
+    "agencia",
+    "pix",
+    "e-mail",
+    "email:",
+    "cep:",
+)
+
+
+def _is_metadata_or_noise_line(text: str) -> bool:
+    low = _norm_ws(text).lower()
+    if not low:
+        return True
+    if any(k in low for k in _NOISE_KEYWORDS):
+        return True
+    if re.fullmatch(r"[\d\s./\-:]+", low):
+        return True
+    if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{2,4}", low):
+        return True
+    if re.fullmatch(r"[\(\)\d\s\-+]{8,}", low):
+        return True
+    if low in ("banco", "data", "data:", "obs", "obs:", "observações", "observacoes", "assinatura"):
+        return True
+    if re.match(r"^(?:data|cliente|cpf|cnpj|rg|endereço|endereco|cidade|uf|cep|e-?mail|telefone|celular|validade|prazo|banco|agência|agencia|conta|pix|vendedor|pedido)\s*:", low):
+        return True
+    return False
+
+
+def _is_blank_or_zero_price(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, bool):
+        return True
+    if isinstance(val, (int, float)):
+        return float(val) == 0.0
+    s = _norm_ws(str(val)).lower()
+    if not s:
+        return True
+    if s in ("-", "–", "—", "a cotar", "a definir", "sem valor", "pendente", "sob consulta", "r$", "r$ -", "r$ –"):
+        return True
+    s_num = re.sub(r"r\$\s*", "", s, flags=re.I).strip()
+    if s_num in ("0", "0,0", "0,00", "0.0", "0.00"):
+        return True
+    return False
+
+
+def _make_item(titulo: str, descricao: str, valor: float = 0.0, quantidade: int = 1) -> dict[str, Any]:
+    val_num = round(max(0.0, float(valor or 0.0)), 2)
     return {
         "ambiente": titulo,
         "titulo": titulo,
         "descricao": descricao,
-        "valor": round(float(valor), 2),
+        "valor": val_num,
         "quantidade": max(1, int(quantidade or 1)),
+        "aCotar": val_num <= 0,
     }
 
 
-def _dedup_and_clean_itens(raw_itens: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _dedup_and_clean_itens(raw_itens: list[dict[str, Any]], allow_zero: bool = False) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
     for it in raw_itens:
         val = it.get("valor")
-        if val is None or val <= 0:
-            continue
+        if allow_zero:
+            val_f = 0.0 if val is None else float(val)
+            if val_f < 0:
+                continue
+        else:
+            if val is None or val <= 0:
+                continue
+            val_f = float(val)
         tit = _norm_ws(it.get("titulo") or it.get("ambiente") or "")
         desc = _norm_ws(it.get("descricao") or "")
         # Ignora linhas residuais de totais/rodapés/parcelas
-        check = f"{tit} {desc}".lower()
-        if any(check.startswith(k) for k in _STOP_KEYWORDS):
+        check = f"{tit} {desc}".strip()
+        check_low = check.lower()
+        if allow_zero and len(tit) + len(desc) < 4:
             continue
-        if tit.lower() in ("entrada", "entrega", "parcela", "sinal", "desconto"):
+        if any(check_low.startswith(k) for k in _STOP_KEYWORDS):
             continue
-        cleaned.append(_make_item(tit or f"Ambiente {len(cleaned) + 1}", desc, float(val), int(it.get("quantidade") or 1)))
+        if tit.lower() in ("entrada", "entrega", "parcela", "sinal", "desconto", "ambientes", "ambiente", "total", "descrição", "descricao"):
+            continue
+        if allow_zero and _is_metadata_or_noise_line(tit) and (not desc or _is_metadata_or_noise_line(desc)):
+            continue
+        if allow_zero and _is_metadata_or_noise_line(check) and val_f <= 0:
+            continue
+        cleaned.append(_make_item(tit or f"Ambiente {len(cleaned) + 1}", desc, val_f, int(it.get("quantidade") or 1)))
     return cleaned
 
 
@@ -301,6 +383,17 @@ def _importar_xlsx(raw_bytes: bytes) -> dict[str, Any]:
                 break
 
         if val_found is None:
+            if passed_header and not in_obs:
+                desc_cands = [t for t in non_empty_texts if not _is_blank_or_zero_price(t)]
+                desc_full_z = " ".join(desc_cands).strip()
+                if (
+                    desc_full_z
+                    and not _is_metadata_or_noise_line(desc_full_z)
+                    and not _is_stop_row(desc_full_z)
+                    and (len(desc_full_z) >= 6 or "100% mdf" in desc_full_z.lower() or ":" in desc_full_z)
+                ):
+                    titulo, descricao = _split_ambiente_descricao(desc_full_z, len(itens) + 1)
+                    itens.append(_make_item(titulo, descricao, 0.0, 1))
             continue
 
         # Junta o texto descritivo à esquerda da coluna de valor
@@ -328,9 +421,9 @@ def _importar_xlsx(raw_bytes: bytes) -> dict[str, Any]:
         titulo, descricao = _split_ambiente_descricao(desc_full, len(itens) + 1)
         itens.append(_make_item(titulo, descricao, val_found, qty))
 
-    itens = _dedup_and_clean_itens(itens)
+    itens = _dedup_and_clean_itens(itens, allow_zero=True)
     if not itens:
-        avisos.append("Não foi possível identificar linhas de ambientes com valor neste arquivo Excel.")
+        avisos.append("Não foi possível identificar linhas de ambientes neste arquivo Excel.")
     return {
         "origem": "xlsx",
         "cliente": cliente,
@@ -389,11 +482,25 @@ def _importar_docx(raw_bytes: bytes) -> dict[str, Any]:
                 break
             if any(k in joined_low for k in ("cliente:", "cnpj", "cpf")):
                 continue
-            if len(non_empty) < 2:
-                continue
-
-            val_found = _parse_valor_br(non_empty[-1])
+            val_found = _parse_valor_br(non_empty[-1]) if len(non_empty) >= 2 else None
             if val_found is None:
+                # Permite linha sem valor (ex.: R$ 0,00, "-", "A cotar", coluna vazia) se for descrição válida de ambiente
+                tail_is_blank_price = len(non_empty) >= 2 and _is_blank_or_zero_price(non_empty[-1])
+                left_cells = non_empty[:-1] if tail_is_blank_price else non_empty
+                desc_z = " ".join(c for c in left_cells if not _is_blank_or_zero_price(c)).strip()
+                if (
+                    desc_z
+                    and not _is_metadata_or_noise_line(desc_z)
+                    and not _is_stop_row(desc_z)
+                    and (
+                        tail_is_blank_price
+                        or "100% mdf" in desc_z.lower()
+                        or ":" in desc_z
+                    )
+                    and len(desc_z) >= 6
+                ):
+                    titulo, descricao = _split_ambiente_descricao(desc_z, len(tb_itens) + 1)
+                    tb_itens.append(_make_item(titulo, descricao, 0.0, 1))
                 continue
 
             left_cells = non_empty[:-1]
@@ -421,15 +528,19 @@ def _importar_docx(raw_bytes: bytes) -> dict[str, Any]:
             if _is_stop_row(p):
                 break
             m = _RE_BRL_LOOSE.search(p)
-            if not m:
-                continue
-            val = _parse_valor_br(m.group(1))
-            if val is None:
-                continue
-            left = _norm_ws(p[: m.start()].strip(" -–:;|"))
-            if len(left) >= 3 and not any(k in left.lower() for k in ("total", "desconto", "entrada", "valor final")):
-                titulo, descricao = _split_ambiente_descricao(left, len(itens) + 1)
-                itens.append(_make_item(titulo, descricao, val, 1))
+            if m:
+                val = _parse_valor_br(m.group(1))
+                left = _norm_ws(p[: m.start()].strip(" -–:;|"))
+                if len(left) >= 3 and not _is_metadata_or_noise_line(left) and not any(k in left.lower() for k in ("total", "desconto", "entrada", "valor final")):
+                    titulo, descricao = _split_ambiente_descricao(left, len(itens) + 1)
+                    itens.append(_make_item(titulo, descricao, val if val is not None else 0.0, 1))
+                    continue
+            # Fallback sem valor: parágrafo "<Ambiente> 100% MDF: <desc>" ou "<Ambiente>: <desc>"
+            m_txt = re.match(r"^([^:\n]{2,55}?)(?:\s+100%\s*MDF)?\s*:\s*(.{4,})$", p, flags=re.I)
+            if m_txt and not _is_metadata_or_noise_line(p):
+                tit_cand = _norm_ws(re.sub(r"\b100%\s*MDF\b", "", m_txt.group(1), flags=re.I)).strip(" -–:,;")
+                if tit_cand and not _is_metadata_or_noise_line(tit_cand):
+                    itens.append(_make_item(tit_cand, _norm_ws(m_txt.group(2)), 0.0, 1))
 
     # Observações "Obs:" em parágrafos
     in_obs = False
@@ -443,9 +554,9 @@ def _importar_docx(raw_bytes: bytes) -> dict[str, Any]:
             if clean_obs:
                 obs_itens.append(clean_obs)
 
-    itens = _dedup_and_clean_itens(itens)
+    itens = _dedup_and_clean_itens(itens, allow_zero=True)
     if not itens:
-        avisos.append("Não foi possível identificar itens com valor neste documento Word (.docx).")
+        avisos.append("Não foi possível identificar ambientes neste documento Word (.docx).")
     return {
         "origem": "docx",
         "cliente": cliente,
@@ -493,10 +604,23 @@ def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
                         break
                     if any(k in joined_low for k in ("cliente:", "cnpj", "cpf")) and "r$" not in joined_low:
                         continue
-                    if len(cells) < 2:
-                        continue
-                    val_found = _parse_valor_br(cells[-1])
+                    val_found = _parse_valor_br(cells[-1]) if len(cells) >= 2 else None
                     if val_found is None:
+                        tail_is_blank = len(cells) >= 2 and _is_blank_or_zero_price(cells[-1])
+                        left_c = cells[:-1] if tail_is_blank else cells
+                        # Remove eventual número de item inicial
+                        if len(left_c) >= 2 and re.fullmatch(r"\d{1,3}", left_c[0]):
+                            left_c = left_c[1:]
+                        desc_z = " ".join(c for c in left_c if not _is_blank_or_zero_price(c)).strip()
+                        if (
+                            desc_z
+                            and len(desc_z) >= 6
+                            and not _is_metadata_or_noise_line(desc_z)
+                            and not _is_stop_row(desc_z)
+                            and (tail_is_blank or "100% mdf" in desc_z.lower() or ":" in desc_z)
+                        ):
+                            titulo, descricao = _split_ambiente_descricao(desc_z, len(itens) + 1)
+                            itens.append(_make_item(titulo, descricao, 0.0, 1))
                         continue
                     left_cells = cells[:-1]
                     qty = 1
@@ -518,9 +642,9 @@ def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
     except Exception:
         pass
 
-    itens = _dedup_and_clean_itens(itens)
+    itens = _dedup_and_clean_itens(itens, allow_zero=True)
 
-    # 2) Fallback: extração por linhas de texto com R$ ... à direita
+    # 2) Fallback: extração por linhas de texto com R$ ... à direita (inclui R$ 0,00)
     if not itens:
         lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
         buf: list[str] = []
@@ -536,24 +660,69 @@ def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
                     break
                 buf = []
                 continue
-            if any(k in low for k in ("cnpj", "cliente:", "rua ", "bairro", "telefone", "dário fernandes", "dario fernandes")):
+            if _is_metadata_or_noise_line(ln) and "r$" not in low:
                 continue
             m = _RE_BRL_LOOSE.search(ln)
             if m:
                 val = _parse_valor_br(m.group(1))
+                is_zero = val is None and _is_blank_or_zero_price(m.group(0))
                 left = _norm_ws(ln[: m.start()].strip(" -–:;|"))
-                if val is not None:
+                if val is not None or is_zero:
                     full_desc = _norm_ws(" ".join(buf + ([left] if left else [])))
                     buf = []
-                    if full_desc and len(full_desc) >= 3 and not _is_stop_row(full_desc):
+                    if full_desc and len(full_desc) >= 3 and not _is_stop_row(full_desc) and not _is_metadata_or_noise_line(full_desc):
                         started = True
                         titulo, descricao = _split_ambiente_descricao(full_desc, len(itens) + 1)
-                        itens.append(_make_item(titulo, descricao, val, 1))
+                        itens.append(_make_item(titulo, descricao, float(val) if val is not None else 0.0, 1))
                         continue
             # Acumula linha de descrição até o próximo valor
             if started and len(ln) >= 3:
                 buf.append(ln)
-        itens = _dedup_and_clean_itens(itens)
+        itens = _dedup_and_clean_itens(itens, allow_zero=True)
+
+    # 3) Fallback textual sem valores (memorial descritivo / rascunho em PDF com texto selecionável)
+    if not itens and len(full_text.strip()) >= 25:
+        lines = [_norm_ws(ln) for ln in full_text.splitlines() if _norm_ws(ln)]
+        cur_tit = ""
+        cur_buf: list[str] = []
+        in_obs_block = False
+
+        def _flush_blk():
+            nonlocal cur_tit, cur_buf
+            if cur_tit:
+                desc_j = _norm_ws(" ".join(cur_buf))
+                if not _is_metadata_or_noise_line(cur_tit) and (len(desc_j) >= 3 or len(cur_tit) >= 4):
+                    itens.append(_make_item(cur_tit, desc_j, 0.0, 1))
+            cur_tit = ""
+            cur_buf = []
+
+        for ln in lines:
+            low = ln.lower()
+            if low == "obs:" or low.startswith("obs:") or _is_stop_row(ln):
+                _flush_blk()
+                if "obs" in low:
+                    in_obs_block = True
+                if in_obs_block or itens:
+                    break
+                continue
+            if _is_header_row([ln]) or ("ambientes" in low and "total" in low):
+                continue
+            if _is_metadata_or_noise_line(ln) or _is_blank_or_zero_price(ln):
+                continue
+            m_head = re.match(r"^(?:\d{1,2}\s*[\-.)]\s*)?([^:]{2,55}?)(?:\s+100%\s*MDF)?\s*:\s*(.*)$", ln, flags=re.I)
+            if m_head:
+                tit_cand = _norm_ws(re.sub(r"\b100%\s*MDF\b", "", m_head.group(1), flags=re.I)).strip(" -–:,;")
+                rest = _norm_ws(m_head.group(2))
+                if tit_cand and not _is_metadata_or_noise_line(tit_cand) and not re.fullmatch(r"[\d\s.,/]+", tit_cand):
+                    _flush_blk()
+                    cur_tit = tit_cand
+                    if rest and not _is_blank_or_zero_price(rest):
+                        cur_buf.append(rest)
+                    continue
+            if cur_tit:
+                cur_buf.append(ln)
+        _flush_blk()
+        itens = _dedup_and_clean_itens(itens, allow_zero=True)
 
     # Observações "Obs:" no final do PDF
     in_obs = False
@@ -571,7 +740,10 @@ def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
                 obs_itens.append(clean_obs)
 
     if not itens:
-        avisos.append("Não foi possível ler itens com valor neste PDF (verifique se o PDF tem texto selecionável e não é apenas foto/escaneado).")
+        if len(full_text.strip()) < 25:
+            avisos.append("Este PDF parece ser apenas foto/imagem escaneada (sem texto selecionável). Se puder, envie o arquivo original em Excel (.xlsx) ou Word (.docx).")
+        else:
+            avisos.append("Não foi possível identificar a lista de ambientes neste PDF. Verifique o formato ou envie o arquivo original em Excel (.xlsx) ou Word (.docx).")
 
     return {
         "origem": "pdf",
