@@ -1349,6 +1349,50 @@ function wireComissoesEvents(root, baseItems) {
 // MÓDULO B — ATIVIDADES / PENDÊNCIAS POR CLIENTE (Estilo Monday.com)
 // =============================================================================
 
+function sortAtividadesPorOrdem(items) {
+  return (Array.isArray(items) ? [...items] : []).sort((a, b) => {
+    const diff = Number(a?.ordem || 0) - Number(b?.ordem || 0);
+    if (diff !== 0) return diff;
+    return String(b?.criado_em || "").localeCompare(String(a?.criado_em || ""));
+  });
+}
+
+function getNextTopOrdem() {
+  if (!ativState.items.length) return 0;
+  return Math.min(...ativState.items.map(x => Number(x?.ordem || 0))) - 1;
+}
+
+async function reordenarAtividade(fromId, toId, placeAfter = false) {
+  const fromIdx = ativState.items.findIndex(x => String(x.id) === String(fromId));
+  const toIdx = ativState.items.findIndex(x => String(x.id) === String(toId));
+  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+  let destIdx = placeAfter ? toIdx + 1 : toIdx;
+  if (fromIdx < destIdx) destIdx -= 1;
+  if (destIdx === fromIdx) return;
+
+  const [moved] = ativState.items.splice(fromIdx, 1);
+  ativState.items.splice(destIdx, 0, moved);
+
+  const changed = [];
+  ativState.items.forEach((it, idx) => {
+    const novaOrdem = idx + 1;
+    if (Number(it.ordem || 0) !== novaOrdem) {
+      it.ordem = novaOrdem;
+      changed.push(it);
+    }
+  });
+
+  renderAtividades();
+  if (!changed.length) return;
+  try {
+    await Promise.all(changed.map(it => salvarAtividadeAPI(it)));
+    emit("toast", { msg: "Ordem de prioridade atualizada.", type: "ok" });
+  } catch (err) {
+    emit("toast", { msg: "Não foi possível salvar a nova ordem: " + (err?.message || err), type: "err" });
+  }
+}
+
 async function loadAtividadesData(force = false) {
   if (ativState.loading) return;
   if (ativState.loaded && !force && ativState.projetosCache.length) return;
@@ -1358,7 +1402,7 @@ async function loadAtividadesData(force = false) {
       listarAtividadesAPI(),
       listarProjetosComValoresAPI().catch(() => [])
     ]);
-    ativState.items = Array.isArray(items) ? items : [];
+    ativState.items = sortAtividadesPorOrdem(items);
     ativState.projetosCache = Array.isArray(projs) ? projs : [];
     ativState.loaded = true;
     updateSidebarGestaoBadges();
@@ -1653,7 +1697,7 @@ function fmtDiasRestantesNotion(it, hojeStr) {
 }
 
 function buildAtivCardsHtml(filtered, hojeStr) {
-  const cardsHtml = filtered.map(it => {
+  const cardsHtml = filtered.map((it, cardIdx) => {
     const st = STATUS_ATIV[it.status] || STATUS_ATIV.a_fazer;
     const pr = PRIO_META[it.prioridade] || PRIO_META.media;
     const empTxt = resolverEmpresaAtividade(it);
@@ -1677,13 +1721,18 @@ function buildAtivCardsHtml(filtered, hojeStr) {
       : "";
 
     return `
-      <article class="notion-card ${isDone ? "is-done" : ""}" style="--card-accent:${escapeHtml(accent)};">
+      <article class="notion-card ${isDone ? "is-done" : ""}" draggable="true" data-id="${escapeHtml(it.id)}" style="--card-accent:${escapeHtml(accent)};">
         <div class="notion-card-cover">
           <div class="notion-card-monogram" aria-hidden="true">${escapeHtml(getInitials(cliNome))}</div>
-          <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa">
-            ${empMeta ? escapeHtml(empMeta.label) : "Empresa"}
-          </button>
+          <div class="notion-cover-left">
+            <span class="notion-drag-grip" title="Arraste para escolher a ordem de prioridade">${iconSvg("gripVertical")}#${cardIdx + 1}</span>
+            <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa">
+              ${empMeta ? escapeHtml(empMeta.label) : "Empresa"}
+            </button>
+          </div>
           <div class="notion-card-cover-acts">
+            <button type="button" class="notion-icon-btn ativ-move-prev" data-id="${escapeHtml(it.id)}" title="Mover para antes" ${cardIdx === 0 ? "disabled" : ""}>${iconSvg("chevLeft")}</button>
+            <button type="button" class="notion-icon-btn ativ-move-next" data-id="${escapeHtml(it.id)}" title="Mover para depois" ${cardIdx === filtered.length - 1 ? "disabled" : ""}>${iconSvg("chevRight")}</button>
             <input type="checkbox" class="ativ-done-chk" data-id="${escapeHtml(it.id)}" ${isDone ? "checked" : ""} title="${isDone ? "Reabrir tarefa" : "Marcar como concluída"}">
             <button type="button" class="notion-icon-btn ativ-edit-btn" data-id="${escapeHtml(it.id)}" title="Editar">${iconSvg("edit")}</button>
             <button type="button" class="notion-icon-btn is-del ativ-del-btn" data-id="${escapeHtml(it.id)}" title="Excluir">${iconSvg("trash")}</button>
@@ -2209,7 +2258,8 @@ function wireAtividadesEvents(root) {
             data_recebimento: parsed.dataRecebimento || hojeISO(),
             prazo: parsed.prazo || null,
             responsavel: state.cloudMember?.nome || "",
-            observacoes: ""
+            observacoes: "",
+            ordem: getNextTopOrdem()
           };
           const saved = await salvarAtividadeAPI(payload);
           ativState.items.unshift(saved);
@@ -2323,7 +2373,8 @@ function wireAtividadesEvents(root) {
       data_recebimento: root.querySelector("#ativ-q-recebimento")?.value || hojeISO(),
       prazo: root.querySelector("#ativ-q-prazo")?.value || null,
       responsavel: state.cloudMember?.nome || "",
-      observacoes: ""
+      observacoes: "",
+      ordem: getNextTopOrdem()
     };
     try {
       const saved = await salvarAtividadeAPI(payload);
@@ -2366,6 +2417,71 @@ function wireAtividadesEvents(root) {
     form?.scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(() => document.getElementById("ativ-q-titulo")?.focus(), 180);
   });
+
+  // Arrastar e soltar cards (mesmo sistema das colunas laterais)
+  const cardEls = Array.from(root.querySelectorAll(".notion-card[draggable='true']"));
+  if (cardEls.length) {
+    let draggedId = null;
+    const clearDragClasses = () => {
+      cardEls.forEach(el => el.classList.remove("dragging", "drag-over-left", "drag-over-right"));
+    };
+    cardEls.forEach((card, visIdx) => {
+      card.addEventListener("dragstart", (e) => {
+        if (e.target && e.target.closest("input, button, a")) {
+          e.preventDefault();
+          return;
+        }
+        draggedId = card.dataset.id;
+        card.classList.add("dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", draggedId);
+        }
+      });
+      card.addEventListener("dragover", (e) => {
+        if (!draggedId || card.dataset.id === draggedId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        const rect = card.getBoundingClientRect();
+        const after = (e.clientX - rect.left) > rect.width / 2;
+        cardEls.forEach(el => {
+          if (el !== card) el.classList.remove("drag-over-left", "drag-over-right");
+        });
+        card.classList.toggle("drag-over-right", after);
+        card.classList.toggle("drag-over-left", !after);
+      });
+      card.addEventListener("dragleave", () => {
+        card.classList.remove("drag-over-left", "drag-over-right");
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const fromId = draggedId || e.dataTransfer?.getData("text/plain");
+        const toId = card.dataset.id;
+        const rect = card.getBoundingClientRect();
+        const after = (e.clientX - rect.left) > rect.width / 2;
+        draggedId = null;
+        clearDragClasses();
+        if (fromId && toId && fromId !== toId) {
+          reordenarAtividade(fromId, toId, after);
+        }
+      });
+      card.addEventListener("dragend", () => {
+        draggedId = null;
+        clearDragClasses();
+      });
+
+      card.querySelector(".ativ-move-prev")?.addEventListener("click", () => {
+        if (visIdx <= 0) return;
+        const prevId = cardEls[visIdx - 1]?.dataset.id;
+        if (prevId) reordenarAtividade(card.dataset.id, prevId, false);
+      });
+      card.querySelector(".ativ-move-next")?.addEventListener("click", () => {
+        if (visIdx >= cardEls.length - 1) return;
+        const nextId = cardEls[visIdx + 1]?.dataset.id;
+        if (nextId) reordenarAtividade(card.dataset.id, nextId, true);
+      });
+    });
+  }
 
   root.querySelectorAll("[data-grp]").forEach(btn => {
     btn.addEventListener("click", () => {
