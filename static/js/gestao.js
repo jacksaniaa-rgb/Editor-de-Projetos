@@ -1,7 +1,7 @@
 /* Módulos de Gestão: Controle de Comissões & Atividades por Cliente (estilo Monday.com) */
 
 import { state, emit } from "./estado.js";
-import { EMPRESAS_ORIGEM_PADRAO, escapeHtml, getEmpresasOrigemOptions, getEmpresaTagMeta, iconSvg, round2 } from "./utils.js";
+import { EMPRESAS_ORIGEM_PADRAO, escapeHtml, getEmpresasOrigemOptions, getEmpresaTagMeta, iconSvg, resolverEmpresaFalada, round2 } from "./utils.js";
 import {
   listarComissoesAPI,
   salvarComissaoAPI,
@@ -101,7 +101,7 @@ function stopVoiceRecognition() {
   }
 }
 
-export function parseComandoVozPendencia(textoBruto, projetos = []) {
+export function parseComandoVozPendencia(textoBruto, projetos = [], empresasOpts = null) {
   const raw = String(textoBruto || "").trim();
   const norm = normKey(raw);
   const out = {
@@ -230,14 +230,9 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
   }
 
   // 4) Empresa / Origem falada (sobrepõe herança do cliente se mencionada explicitamente)
-  if (/\b(da\s+df|na\s+df|df\s+moveis|\bdf\b)\b/.test(norm)) {
-    out.empresa = "DF";
-  } else if (/\bstudio\s*z\b/.test(norm)) {
-    out.empresa = "Studio Z";
-  } else if (/\bstudio\s*g\b/.test(norm)) {
-    out.empresa = "Studio G";
-  } else if (/\b(meu|meus|minha|minhas|particular|cliente\s+meu)\b/.test(norm)) {
-    out.empresa = "Meu";
+  const empFalada = resolverEmpresaFalada(norm, empresasOpts || getEmpresasOrigemOptions(state.config));
+  if (empFalada) {
+    out.empresa = empFalada;
   }
 
   return out;
@@ -970,9 +965,112 @@ export async function renderComissoes(forceReload = false) {
   wireComissoesEvents(root, baseItems);
 }
 
+export function abrirModalEmpresas(onChanged = null) {
+  document.getElementById("modal-gerenciar-empresas")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.id = "modal-gerenciar-empresas";
+  backdrop.className = "modal-backdrop open";
+
+  const persist = async () => {
+    try {
+      if (state.serverMode || state.cloudMode) await salvarConfigAPI(state.config);
+    } catch (err) {
+      emit("toast", { msg: "Erro ao salvar empresas: " + (err?.message || err), type: "err" });
+    }
+    if (typeof onChanged === "function") {
+      try { onChanged(); } catch { /* ignore */ }
+    }
+  };
+
+  const renderInner = () => {
+    const emps = getEmpresas();
+    backdrop.innerHTML = `
+      <div class="modal-box" style="max-width:500px;">
+        <div class="modal-title">Empresas e Parceiros</div>
+        <div class="modal-msg">Esta lista é usada em <b>Meus Clientes</b>, <b>Gerenciar Projetos</b> e <b>Controle de Comissões</b>.</div>
+        <div style="display:flex;gap:6px;margin:10px 0 12px;">
+          <input type="text" id="emp-mgr-new" placeholder="Nome da nova empresa ou parceiro" style="flex:1;">
+          <button type="button" class="btn-primary btn-sm" id="emp-mgr-add">+ Adicionar</button>
+        </div>
+        <div class="com-emp-list" style="display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto;">
+          ${emps.map((e, i) => `
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="text" class="emp-mgr-inp" data-i="${i}" value="${escapeHtml(e)}" style="flex:1;">
+              <button type="button" class="btn-outline btn-xs emp-mgr-save" data-i="${i}" title="Salvar nome">Salvar</button>
+              <button type="button" class="btn-danger-outline btn-xs emp-mgr-del" data-i="${i}" title="Remover">${iconSvg("trash")}</button>
+            </div>`).join("")}
+        </div>
+        <div class="modal-actions" style="margin-top:14px;">
+          <button type="button" class="btn-outline btn-sm" id="emp-mgr-close">Fechar</button>
+        </div>
+      </div>`;
+
+    const close = () => {
+      window.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+    };
+    const addNova = async () => {
+      const inp = backdrop.querySelector("#emp-mgr-new");
+      const val = String(inp?.value || "").trim();
+      if (!val) return;
+      if (!state.config || typeof state.config !== "object") state.config = {};
+      const next = [...getEmpresas()];
+      if (!next.some(x => normKey(x) === normKey(val))) next.push(val);
+      state.config.empresasComissao = next;
+      await persist();
+      emit("toast", { msg: `Empresa "${val}" adicionada.`, type: "ok" });
+      renderInner();
+    };
+
+    backdrop.querySelector("#emp-mgr-close")?.addEventListener("click", close);
+    backdrop.querySelector("#emp-mgr-add")?.addEventListener("click", addNova);
+    backdrop.querySelector("#emp-mgr-new")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); addNova(); }
+    });
+    backdrop.querySelectorAll(".emp-mgr-save").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const i = Number(btn.dataset.i);
+        const inp = backdrop.querySelector(`.emp-mgr-inp[data-i="${i}"]`);
+        const novo = String(inp?.value || "").trim();
+        if (!novo) return;
+        if (!state.config || typeof state.config !== "object") state.config = {};
+        const next = [...getEmpresas()];
+        next[i] = novo;
+        state.config.empresasComissao = next;
+        await persist();
+        emit("toast", { msg: `Empresa atualizada para "${novo}".`, type: "ok" });
+        renderInner();
+      });
+    });
+    backdrop.querySelectorAll(".emp-mgr-del").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const i = Number(btn.dataset.i);
+        if (!state.config || typeof state.config !== "object") state.config = {};
+        const next = [...getEmpresas()];
+        const [rem] = next.splice(i, 1);
+        state.config.empresasComissao = next.length ? next : [...DEFAULT_EMPRESAS_COMISSAO];
+        await persist();
+        if (rem) emit("toast", { msg: `Empresa "${rem}" removida.`, type: "ok" });
+        renderInner();
+      });
+    });
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); window.removeEventListener("keydown", onKey, true); backdrop.remove(); }
+  };
+  window.addEventListener("keydown", onKey, true);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) { window.removeEventListener("keydown", onKey, true); backdrop.remove(); }
+  });
+  document.body.appendChild(backdrop);
+  renderInner();
+  setTimeout(() => backdrop.querySelector("#emp-mgr-new")?.focus(), 30);
+}
+
 function wireComissoesEvents(root, baseItems) {
   root.querySelector("#com-btn-csv")?.addEventListener("click", () => exportarComissoesCsv(baseItems));
-  root.querySelector("#com-btn-emp")?.addEventListener("click", () => { comState.empModalOpen = true; renderComissoes(); });
+  root.querySelector("#com-btn-emp")?.addEventListener("click", () => abrirModalEmpresas(() => renderComissoes()));
   root.querySelector("#com-btn-puxar")?.addEventListener("click", async () => {
     try {
       comState.projetosCache = await listarProjetosComValoresAPI();
@@ -1585,10 +1683,11 @@ export async function renderAtividades(forceReload = false) {
     }
   } else if (ativState.groupBy === "empresa") {
     const mapEmp = new Map();
+    const baseKeys = new Set(getEmpresas().map(e => normKey(e)));
     for (const opt of empOptsAtiv) {
       const k = normKey(opt);
       const rows = filtered.filter(x => normKey(resolverEmpresaAtividade(x)) === k);
-      if (rows.length || EMPRESAS_ORIGEM_PADRAO.some(d => normKey(d) === k)) {
+      if (rows.length || baseKeys.has(k)) {
         const meta = getEmpresaTagMeta(opt);
         mapEmp.set(k, {
           key: `emp:${k}`,
@@ -1677,7 +1776,7 @@ export async function renderAtividades(forceReload = false) {
                   ${it.cliente ? `<span class="pill-tag">${escapeHtml(it.cliente)}</span>` : `<span style="color:var(--text-muted);font-size:12px;">Geral</span>`}
                 </td>` : ""}
               <td class="emp-col">
-                <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa (DF → Studio Z → Meu)">
+                <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa">
                   ${empMeta ? escapeHtml(empMeta.label) : "—"}
                 </button>
               </td>
@@ -1838,6 +1937,7 @@ export async function renderAtividades(forceReload = false) {
           return `<button type="button" class="emp-filter-btn ${act ? "active" : ""}" data-aemp="${escapeHtml(k)}" style="${st}">${escapeHtml(opt)} (${cnt})</button>`;
         }).join("")}
         ${ativCountSemEmp > 0 ? `<button type="button" class="emp-filter-btn ${ativState.filtroEmpresa === "__sem__" ? "active" : ""}" data-aemp="__sem__">Sem empresa (${ativCountSemEmp})</button>` : ""}
+        <button type="button" class="emp-filter-btn emp-filter-edit" id="ativ-btn-empresas" style="border-style:dashed;gap:5px;" title="Adicionar, renomear ou remover empresas">${iconSvg("edit")}<span>Editar empresas</span></button>
       </div>
 
       <div class="ativ-controls-bar">
@@ -2017,11 +2117,14 @@ function wireAtividadesEvents(root) {
     }
   });
 
-  root.querySelectorAll("#ativ-emp-filter .emp-filter-btn").forEach(btn => {
+  root.querySelectorAll("#ativ-emp-filter .emp-filter-btn[data-aemp]").forEach(btn => {
     btn.addEventListener("click", () => {
       ativState.filtroEmpresa = btn.dataset.aemp || "todas";
       renderAtividades();
     });
+  });
+  root.querySelector("#ativ-btn-empresas")?.addEventListener("click", () => {
+    abrirModalEmpresas(() => renderAtividades());
   });
 
   root.querySelector("#ativ-btn-gerar-lista")?.addEventListener("click", () => {
@@ -2157,12 +2260,12 @@ function wireAtividadesEvents(root) {
     });
   });
 
-  // Clique na pílula Empresa -> alterna rapidamente entre DF -> Studio Z -> Meu -> vazio
+  // Clique na pílula Empresa -> alterna rapidamente entre as empresas do Controle de Comissões
   root.querySelectorAll(".monday-emp-pill").forEach(btn => {
     btn.addEventListener("click", async () => {
       const it = ativState.items.find(x => x.id === btn.dataset.id);
       if (!it) return;
-      const cycle = [...EMPRESAS_ORIGEM_PADRAO, ""];
+      const cycle = [...getEmpresasOrigemOptions(state.config), ""];
       const curEmp = resolverEmpresaAtividade(it);
       const curIdx = cycle.findIndex(c => normKey(c) === normKey(curEmp));
       const nextEmp = cycle[(curIdx + 1) % cycle.length];

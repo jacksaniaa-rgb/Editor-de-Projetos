@@ -9,7 +9,7 @@ export const PT_TO_MM = 25.4 / 72.0;
 export const MM_TO_PT = 72.0 / 25.4;
 export const FONT_CHOICES = ["Arial", "Calibri", "Segoe UI", "Roboto", "Helvetica"];
 
-export const EMPRESAS_ORIGEM_PADRAO = ["DF", "Studio Z", "Meu"];
+export const EMPRESAS_ORIGEM_PADRAO = ["DF Móveis Planejado", "Studio G Móveis Planejado", "Serviço de Design-Jack"];
 
 function _normEmpresaStr(s) {
   return String(s || "")
@@ -30,16 +30,43 @@ export function getEmpresasOrigemOptions(config = null, extraValues = []) {
     seen.add(k);
     out.push(limpo);
   };
-  EMPRESAS_ORIGEM_PADRAO.forEach(add);
+  const cfgList = (Array.isArray(config?.empresasComissao) && config.empresasComissao.length)
+    ? config.empresasComissao
+    : EMPRESAS_ORIGEM_PADRAO;
+  cfgList.forEach(add);
   for (const ex of (extraValues || [])) add(ex);
-  // Inclui eventuais empresas extras cadastradas nas comissões (ex.: Studio G) sem duplicar os 3 atalhos curtos
-  for (const ec of (config?.empresasComissao || [])) {
-    const k = _normEmpresaStr(ec);
-    if (!k) continue;
-    if (k.startsWith("df ") || k === "df" || k.includes("servico de design") || k === "meu") continue;
-    add(ec);
-  }
   return out;
+}
+
+export function resolverEmpresaFalada(textoNorm, opcoes = []) {
+  const norm = _normEmpresaStr(textoNorm);
+  if (!norm) return "";
+  const lista = Array.isArray(opcoes) && opcoes.length ? opcoes : EMPRESAS_ORIGEM_PADRAO;
+
+  // 1) Match direto pelo nome completo da empresa cadastrada
+  for (const emp of lista) {
+    const en = _normEmpresaStr(emp);
+    if (en && norm.includes(en)) return emp;
+  }
+
+  // 2) Apelidos práticos mapeados para o nome real da lista de comissões
+  if (/\b(da\s+df|na\s+df|df\s+moveis|\bdf\b)\b/.test(norm)) {
+    const m = lista.find(e => /\bdf\b|dario/.test(_normEmpresaStr(e)));
+    return m || "DF Móveis Planejado";
+  }
+  if (/\bstudio\s*g\b/.test(norm)) {
+    const m = lista.find(e => /studio\s*g/.test(_normEmpresaStr(e))) || lista.find(e => /studio/.test(_normEmpresaStr(e)));
+    return m || "Studio G Móveis Planejado";
+  }
+  if (/\bstudio\s*z\b/.test(norm)) {
+    const m = lista.find(e => /studio\s*z/.test(_normEmpresaStr(e)));
+    return m || "Studio Z";
+  }
+  if (/\b(meu|meus|minha|minhas|particular|cliente\s+meu|jack|design)\b/.test(norm)) {
+    const m = lista.find(e => /jack|design|\bmeu\b|particular/.test(_normEmpresaStr(e)));
+    return m || "Serviço de Design-Jack";
+  }
+  return "";
 }
 
 export function getEmpresaTagMeta(empresa) {

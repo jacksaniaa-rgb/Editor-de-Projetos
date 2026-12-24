@@ -26,7 +26,7 @@ import {
 import { resetApresentacaoCache } from "./apresentacao.js";
 import { ensureDocStructures, setActiveTab } from "./documentos.js";
 import { syncOnlyMarkedState } from "./pranchas.js";
-import { getOpenTaskCountsByClient, abrirAtividadesParaCliente } from "./gestao.js";
+import { getOpenTaskCountsByClient, abrirAtividadesParaCliente, abrirModalEmpresas } from "./gestao.js";
 
 function nomeDisplayCliente(proj) {
   return String(proj?.orcamento?.cliente || proj?.cliente || proj?.contrato?.nome || "").trim() || "Cliente";
@@ -379,12 +379,16 @@ export async function renderClientesHome() {
       if (countSemEmp > 0) {
         btns.push(`<button type="button" class="emp-filter-btn ${filtroEmpresaClientes === "__sem__" ? "active" : ""}" data-emp-filter="__sem__">Sem empresa (${countSemEmp})</button>`);
       }
+      btns.push(`<button type="button" class="emp-filter-btn emp-filter-edit" id="cli-btn-empresas" style="border-style:dashed;gap:5px;" title="Adicionar, renomear ou remover empresas">${iconSvg("edit")}<span>Editar empresas</span></button>`);
       filterBar.innerHTML = btns.join("");
-      filterBar.querySelectorAll(".emp-filter-btn").forEach(b => {
+      filterBar.querySelectorAll(".emp-filter-btn[data-emp-filter]").forEach(b => {
         b.addEventListener("click", () => {
           filtroEmpresaClientes = b.dataset.empFilter || "todas";
           renderClientesHome();
         });
+      });
+      filterBar.querySelector("#cli-btn-empresas")?.addEventListener("click", () => {
+        abrirModalEmpresas(() => renderClientesHome());
       });
     }
 
@@ -415,7 +419,7 @@ export async function renderClientesHome() {
       const empTagHtml = empMeta
         ? `<button type="button" class="emp-tag cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" style="color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};" title="Clique para alterar a empresa">${escapeHtml(empMeta.label)}</button>`
         : (state.cloudMode
-          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa (DF, Studio Z ou Meu)">+ Empresa</button>`
+          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa">+ Empresa</button>`
           : "");
       const normName = _normEmp(p.cliente);
       const pendCount = Math.max(
@@ -519,6 +523,11 @@ export function abrirModalNovoCliente() {
   if (inpEmp) inpEmp.value = "";
   if (inpPasta) inpPasta.value = "";
   if (pastaWrap) pastaWrap.style.display = state.cloudMode ? "none" : "";
+  const chipsWrap = modal.querySelector("#nc-empresa-chips");
+  if (chipsWrap) {
+    const ncOpts = getEmpresasOrigemOptions(state.config);
+    chipsWrap.innerHTML = ncOpts.map(o => `<button type="button" class="emp-quick-chip" data-emp="${escapeHtml(o)}">${escapeHtml(o)}</button>`).join("");
+  }
   const syncNcChips = () => {
     const cur = _normEmp(inpEmp?.value || "");
     modal.querySelectorAll("#nc-empresa-chips .emp-quick-chip").forEach(b => {
