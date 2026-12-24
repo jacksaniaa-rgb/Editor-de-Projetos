@@ -1356,7 +1356,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     if idx >= 0:
                         items[idx] = reg
                     else:
-                        items.insert(0, reg)
+                        items.append(reg)
                     _salvar_atividades_local(items)
                 self._send_json({"ok": True, "item": reg})
             except Exception as exc:

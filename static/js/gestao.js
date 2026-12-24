@@ -1357,9 +1357,9 @@ function sortAtividadesPorOrdem(items) {
   });
 }
 
-function getNextTopOrdem() {
-  if (!ativState.items.length) return 0;
-  return Math.min(...ativState.items.map(x => Number(x?.ordem || 0))) - 1;
+function getNextEndOrdem() {
+  if (!ativState.items.length) return 1;
+  return Math.max(...ativState.items.map(x => Number(x?.ordem || 0))) + 1;
 }
 
 async function reordenarAtividade(fromId, toId, placeAfter = false) {
@@ -2259,10 +2259,10 @@ function wireAtividadesEvents(root) {
             prazo: parsed.prazo || null,
             responsavel: state.cloudMember?.nome || "",
             observacoes: "",
-            ordem: getNextTopOrdem()
+            ordem: getNextEndOrdem()
           };
           const saved = await salvarAtividadeAPI(payload);
-          ativState.items.unshift(saved);
+          ativState.items.push(saved);
           updateSidebarGestaoBadges();
           emit("toast", { msg: `Pendência salva por voz!${resumoTags ? " " + resumoTags : ""}`, type: "ok" });
           renderAtividades();
@@ -2374,11 +2374,11 @@ function wireAtividadesEvents(root) {
       prazo: root.querySelector("#ativ-q-prazo")?.value || null,
       responsavel: state.cloudMember?.nome || "",
       observacoes: "",
-      ordem: getNextTopOrdem()
+      ordem: getNextEndOrdem()
     };
     try {
       const saved = await salvarAtividadeAPI(payload);
-      ativState.items.unshift(saved);
+      ativState.items.push(saved);
       ativState.quickCliente = "";
       ativState.quickEmpresa = "";
       ativState.quickStatus = "a_fazer";
