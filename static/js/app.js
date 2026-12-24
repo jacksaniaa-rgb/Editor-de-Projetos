@@ -14,7 +14,15 @@ import {
 } from "./ui.js";
 import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, setActiveTab } from "./documentos.js";
 import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
-import { abrirModalImportarPromob, abrirModalRenomearCliente, atualizarTituloPagina, fecharProjetoParaHome } from "./clientes.js";
+import {
+  abrirClienteNoEditor,
+  abrirModalImportarPromob,
+  abrirModalRenomearCliente,
+  atualizarGuiaAbaAtiva,
+  atualizarTituloPagina,
+  registrarGuiaClienteAtual,
+  renderClientTabsBar
+} from "./clientes.js";
 import { cloudSignIn, cloudSignUp, cloudSignOut, cloudCheckMembership } from "./cloud.js";
 import { refreshGestaoBadges } from "./gestao.js";
 
@@ -48,7 +56,15 @@ function wireToolbarAndInputs() {
   on("renderStage", renderStage);
   on("renderSidebar", renderSidebar);
   on("renderInspector", renderInspector);
-  on("statusChanged", updateHeaderAndStatusBar);
+  on("statusChanged", () => {
+    updateHeaderAndStatusBar();
+    renderClientTabsBar();
+  });
+  on("tabChanged", (tab) => {
+    atualizarGuiaAbaAtiva(tab);
+    renderClientTabsBar();
+  });
+  on("abrirCliente", ({ id, aba } = {}) => abrirClienteNoEditor(id, aba || null));
   on("cursorMoved", updateCursorStatus);
   on("undoChanged", updateUndoButtons);
   on("applyZoom", () => applyZoom());
@@ -60,7 +76,7 @@ function wireToolbarAndInputs() {
   // Header & Menu Lateral
   const btnTheme = document.getElementById("btn-theme");
   if (btnTheme) btnTheme.onclick = () => applyTheme(state.theme === "dark" ? "light" : "dark");
-  document.getElementById("btn-meus-clientes").onclick = () => fecharProjetoParaHome();
+  document.getElementById("btn-meus-clientes").onclick = () => setActiveTab("clientes");
   document.getElementById("btn-abrir").onclick = () => document.getElementById("file-json").click();
   document.getElementById("btn-salvar").onclick = () => salvarProjeto();
   document.getElementById("btn-exportar-pdf").onclick = () => exportarPdfComProgresso(buildOfflinePrintPages);
@@ -483,6 +499,7 @@ async function init() {
       ? savedTab
       : "clientes";
     setActiveTab(homeTab);
+    renderClientTabsBar();
     return;
   }
 
@@ -517,7 +534,12 @@ async function init() {
     const destino = (validProjTabs.has(savedTab) && !(temProjUrl && savedTab === "clientes"))
       ? savedTab
       : (state.projeto.pranchas?.length && !state.projeto.apresentacao ? "detalhamento" : "apresentacao");
+    registrarGuiaClienteAtual(destino);
     setActiveTab(destino);
+    renderClientTabsBar();
+  } else {
+    registrarGuiaClienteAtual(state.activeTab);
+    renderClientTabsBar();
   }
 }
 

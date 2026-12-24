@@ -1741,7 +1741,7 @@ function buildAtivCardsHtml(filtered, hojeStr) {
         <div class="notion-card-body">
           <div class="notion-card-client">
             <span class="notion-card-client-name" title="${escapeHtml(cliNome)}">${iconSvg("building")}<span>${escapeHtml(cliNome)}</span></span>
-            ${openProjUrl ? `<a href="${openProjUrl}" class="notion-open-link" title="Abrir cliente">${iconSvg("externalLink")}</a>` : ""}
+            ${openProjUrl ? `<a href="${openProjUrl}" class="notion-open-link" data-open-proj="${escapeHtml(it.projeto_id)}" title="Abrir cliente em uma guia">${iconSvg("externalLink")}</a>` : ""}
           </div>
           <div class="notion-card-func" title="${escapeHtml(it.titulo || "")}">${escapeHtml(it.titulo || "")}</div>
           ${it.observacoes ? `<div class="notion-card-obs" title="${escapeHtml(it.observacoes)}">${escapeHtml(it.observacoes)}</div>` : ""}
@@ -1994,7 +1994,7 @@ export async function renderAtividades(forceReload = false) {
               </div>
               <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation();">
                 ${g.projetoId && ativState.groupBy === "cliente"
-                  ? `<a href="${state.cloudMode ? `/?projetoId=${encodeURIComponent(g.projetoId)}` : `/?projeto=${encodeURIComponent(g.projetoId)}`}" class="btn-outline btn-xs" style="text-decoration:none;">${iconSvg("externalLink")}<span>Abrir cliente</span></a>`
+                  ? `<a href="${state.cloudMode ? `/?projetoId=${encodeURIComponent(g.projetoId)}` : `/?projeto=${encodeURIComponent(g.projetoId)}`}" data-open-proj="${escapeHtml(g.projetoId)}" class="btn-outline btn-xs" style="text-decoration:none;">${iconSvg("externalLink")}<span>Abrir cliente</span></a>`
                   : ""}
                 <button type="button" class="btn-outline btn-xs ativ-add-here" data-cli="${escapeHtml(g.presetCliente)}" data-emp="${escapeHtml(g.presetEmpresa || "")}" data-st="${escapeHtml(g.presetStatus)}">+ Tarefa</button>
               </div>
@@ -2487,6 +2487,15 @@ function wireAtividadesEvents(root) {
     btn.addEventListener("click", () => {
       ativState.groupBy = btn.dataset.grp;
       renderAtividades();
+    });
+  });
+
+  root.querySelectorAll("[data-open-proj]").forEach(el => {
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const pid = el.dataset.openProj;
+      if (pid) emit("abrirCliente", { id: pid });
     });
   });
 

@@ -28,6 +28,211 @@ import { ensureDocStructures, setActiveTab } from "./documentos.js";
 import { syncOnlyMarkedState } from "./pranchas.js";
 import { getOpenTaskCountsByClient, abrirAtividadesParaCliente, abrirModalEmpresas } from "./gestao.js";
 
+const OPEN_TABS_KEY = "ed_open_client_tabs";
+const CLI_VIEW_KEY = "ed_cli_view_mode";
+const PROJECT_SCREENS = new Set(["apresentacao", "orcamento", "contrato", "detalhamento"]);
+
+let _openTabsCache = null;
+
+function _loadOpenTabs() {
+  if (_openTabsCache) return _openTabsCache;
+  try {
+    const raw = localStorage.getItem(OPEN_TABS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    _openTabsCache = Array.isArray(parsed)
+      ? parsed.filter(t => t && typeof t.id === "string" && t.id.trim())
+      : [];
+  } catch {
+    _openTabsCache = [];
+  }
+  return _openTabsCache;
+}
+
+function _saveOpenTabs(tabs) {
+  _openTabsCache = Array.isArray(tabs) ? tabs : [];
+  try {
+    localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(_openTabsCache));
+  } catch { /* ignore */ }
+}
+
+export function getActiveClientKey() {
+  if (!state.hasProject) return "";
+  return state.cloudMode ? String(state.cloudProjectId || "") : String(state.projectPath || "");
+}
+
+function _getActiveClientTab() {
+  return PROJECT_SCREENS.has(state.activeTab) ? state.activeTab : "";
+}
+
+export function registrarGuiaClienteAtual(tabOverride = null) {
+  const id = getActiveClientKey();
+  if (!id) return;
+  const tabs = _loadOpenTabs();
+  const cliente = nomeDisplayCliente(state.projeto);
+  const empresa = String(state.projeto?.empresa || "").trim();
+  const lastTab = (tabOverride && PROJECT_SCREENS.has(tabOverride))
+    ? tabOverride
+    : (_getActiveClientTab() || "apresentacao");
+  const idx = tabs.findIndex(t => t.id === id);
+  if (idx >= 0) {
+    tabs[idx] = { ...tabs[idx], cliente, empresa, lastTab };
+  } else {
+    tabs.push({ id, cliente, empresa, lastTab });
+  }
+  _saveOpenTabs(tabs);
+}
+
+export function atualizarGuiaAbaAtiva(tab) {
+  if (!PROJECT_SCREENS.has(tab)) return;
+  const id = getActiveClientKey();
+  if (!id) return;
+  const tabs = _loadOpenTabs();
+  const idx = tabs.findIndex(t => t.id === id);
+  if (idx >= 0) {
+    tabs[idx].lastTab = tab;
+    tabs[idx].cliente = nomeDisplayCliente(state.projeto);
+    tabs[idx].empresa = String(state.projeto?.empresa || "").trim();
+    _saveOpenTabs(tabs);
+  } else {
+    tabs.push({
+      id,
+      cliente: nomeDisplayCliente(state.projeto),
+      empresa: String(state.projeto?.empresa || "").trim(),
+      lastTab: tab
+    });
+    _saveOpenTabs(tabs);
+  }
+}
+
+export function renderClientTabsBar() {
+  const bar = document.getElementById("client-tabs-bar");
+  if (!bar) return;
+  const tabs = _loadOpenTabs();
+  if (!tabs.length) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "flex";
+  const activeKey = getActiveClientKey();
+  const inProjectView = PROJECT_SCREENS.has(state.activeTab);
+
+  bar.innerHTML = tabs.map(t => {
+    const isLoaded = Boolean(activeKey && t.id === activeKey);
+    const isActive = isLoaded && inProjectView;
+    const empMeta = getEmpresaTagMeta(t.empresa);
+    const dotColor = empMeta ? empMeta.color : "";
+    const showDirty = isLoaded && state.dirty;
+    const titleTip = `${t.cliente || "Cliente"}${t.empresa ? ` · ${t.empresa}` : ""}${showDirty ? " (alterações não salvas)" : ""}`;
+    return `
+      <div class="client-tab ${isActive ? "active" : ""} ${isLoaded ? "is-loaded" : ""}"
+           role="tab" aria-selected="${isActive ? "true" : "false"}"
+           data-tab-id="${escapeHtml(t.id)}" title="${escapeHtml(titleTip)}">
+        <span class="client-tab-dot" ${dotColor ? `style="background:${escapeHtml(dotColor)};"` : ""}></span>
+        <span class="client-tab-name">${escapeHtml(t.cliente || "Cliente")}</span>
+        ${showDirty ? `<span class="client-tab-dirty" title="Alterações pendentes de salvar"></span>` : ""}
+        <button type="button" class="client-tab-close" data-close-id="${escapeHtml(t.id)}" title="Fechar guia" aria-label="Fechar guia de ${escapeHtml(t.cliente || "cliente")}">${iconSvg("x")}</button>
+      </div>`;
+  }).join("") + `
+    <button type="button" class="client-tab-add" id="client-tab-add-btn" title="Abrir outro cliente (Meus Clientes)" aria-label="Abrir outro cliente">${iconSvg("plus")}</button>`;
+
+  bar.querySelectorAll(".client-tab[data-tab-id]").forEach(el => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest(".client-tab-close")) return;
+      const tid = el.dataset.tabId;
+      if (!tid) return;
+      const tabObj = _loadOpenTabs().find(x => x.id === tid);
+      abrirClienteNoEditor(tid, tabObj?.lastTab || null);
+    });
+  });
+
+  bar.querySelectorAll(".client-tab-close[data-close-id]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const tid = btn.dataset.closeId;
+      if (tid) fecharGuiaCliente(tid);
+    });
+  });
+
+  bar.querySelector("#client-tab-add-btn")?.addEventListener("click", () => {
+    setActiveTab("clientes");
+  });
+
+  const activeEl = bar.querySelector(".client-tab.active");
+  if (activeEl && typeof activeEl.scrollIntoView === "function") {
+    try { activeEl.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch { /* ignore */ }
+  }
+}
+
+export async function fecharGuiaCliente(id) {
+  const tabs = _loadOpenTabs();
+  const idx = tabs.findIndex(t => t.id === id);
+  if (idx < 0) return;
+
+  const activeKey = getActiveClientKey();
+  const isClosingActive = Boolean(activeKey && id === activeKey);
+
+  const executarFechamento = () => {
+    const nextTabs = _loadOpenTabs().filter(t => t.id !== id);
+    _saveOpenTabs(nextTabs);
+    if (!isClosingActive) {
+      renderClientTabsBar();
+      if (state.activeTab === "clientes") _refreshClientesItemsOnly();
+      return;
+    }
+    if (nextTabs.length > 0) {
+      const nextIdx = Math.min(idx, nextTabs.length - 1);
+      const nextTab = nextTabs[nextIdx];
+      setDirty(false);
+      abrirClienteNoEditor(nextTab.id, nextTab.lastTab || "apresentacao");
+    } else {
+      _resetParaHomeSemConfirm();
+      renderClientTabsBar();
+    }
+  };
+
+  if (isClosingActive && state.dirty) {
+    if (state.cloudMode || state.serverMode) {
+      try { await salvarProjetoSilencioso(); } catch { /* ignore */ }
+    }
+    if (state.dirty) {
+      emit("confirm", {
+        title: "Fechar guia do cliente",
+        msg: "Há alterações não salvas neste cliente. Deseja fechar a guia mesmo assim?",
+        onOk: executarFechamento
+      });
+      return;
+    }
+  }
+  executarFechamento();
+}
+
+function _resetParaHomeSemConfirm() {
+  state.hasProject = false;
+  state.projectPath = "";
+  state.cloudProjectId = "";
+  state.projeto = {
+    schemaVersion: "1.0",
+    app: "StudioPlano",
+    pastaProjeto: "",
+    cliente: "",
+    logo: { src: "", bgColor: "#545454" },
+    pranchas: []
+  };
+  state.activePranchaIdx = -1;
+  state.selectedItem = null;
+  state.undoStack = [];
+  state.redoStack = [];
+  setDirty(false);
+  resetApresentacaoCache();
+  try {
+    window.history.replaceState(null, "", "/");
+  } catch { /* ignore */ }
+  atualizarTituloPagina();
+  emit("statusChanged");
+  setActiveTab("clientes");
+}
+
 function nomeDisplayCliente(proj) {
   return String(proj?.orcamento?.cliente || proj?.cliente || proj?.contrato?.nome || "").trim() || "Cliente";
 }
@@ -43,6 +248,40 @@ export function atualizarTituloPagina() {
 
 export async function abrirClienteNoEditor(projPath, abaInicial = null) {
   if (!projPath) return;
+  const activeKey = getActiveClientKey();
+
+  // Salva qual tela o cliente atual estava antes de trocar
+  if (state.hasProject && activeKey) {
+    const curScreen = _getActiveClientTab();
+    if (curScreen) atualizarGuiaAbaAtiva(curScreen);
+  }
+
+  // Se já está carregado em memória, só troca de tela instantaneamente
+  if (state.hasProject && activeKey && projPath === activeKey) {
+    const existing = _loadOpenTabs().find(t => t.id === projPath);
+    const destino = abaInicial || existing?.lastTab || (
+      (state.projeto.pranchas?.length && !state.projeto.apresentacao) ? "detalhamento" : "apresentacao"
+    );
+    try {
+      const targetUrl = state.cloudMode
+        ? `/?projetoId=${encodeURIComponent(state.cloudProjectId)}`
+        : `/?projeto=${encodeURIComponent(state.projectPath)}`;
+      window.history.replaceState(null, "", targetUrl);
+    } catch { /* ignore */ }
+    registrarGuiaClienteAtual(destino);
+    atualizarTituloPagina();
+    setActiveTab(destino);
+    renderClientTabsBar();
+    return;
+  }
+
+  // Salva automaticamente alterações pendentes do cliente anterior antes de trocar
+  if (state.hasProject && state.dirty && (state.cloudMode || state.serverMode)) {
+    try {
+      await salvarProjetoSilencioso();
+    } catch { /* segue troca mesmo se falhar offline */ }
+  }
+
   try {
     const res = state.cloudMode
       ? await cloudGetProjeto(projPath)
@@ -82,10 +321,13 @@ export async function abrirClienteNoEditor(projPath, abaInicial = null) {
     emit("renderAll");
     emit("applyZoom");
 
-    const destino = abaInicial || (
+    const existingTab = _loadOpenTabs().find(t => t.id === (state.cloudMode ? state.cloudProjectId : state.projectPath));
+    const destino = abaInicial || existingTab?.lastTab || (
       (state.projeto.pranchas?.length && !state.projeto.apresentacao) ? "detalhamento" : "apresentacao"
     );
+    registrarGuiaClienteAtual(destino);
     setActiveTab(destino);
+    renderClientTabsBar();
     emit("toast", { msg: `Cliente "${nomeDisplayCliente(state.projeto)}" aberto.`, type: "ok" });
   } catch (err) {
     emit("toast", { msg: "Erro ao abrir cliente: " + err.message, type: "err" });
@@ -94,29 +336,8 @@ export async function abrirClienteNoEditor(projPath, abaInicial = null) {
 
 export function fecharProjetoParaHome() {
   const ir = () => {
-    state.hasProject = false;
-    state.projectPath = "";
-    state.cloudProjectId = "";
-    state.projeto = {
-      schemaVersion: "1.0",
-      app: "StudioPlano",
-      pastaProjeto: "",
-      cliente: "",
-      logo: { src: "", bgColor: "#545454" },
-      pranchas: []
-    };
-    state.activePranchaIdx = -1;
-    state.selectedItem = null;
-    state.undoStack = [];
-    state.redoStack = [];
-    setDirty(false);
-    resetApresentacaoCache();
-    try {
-      window.history.replaceState(null, "", "/");
-    } catch { /* ignore */ }
-    atualizarTituloPagina();
-    emit("statusChanged");
-    setActiveTab("clientes");
+    _resetParaHomeSemConfirm();
+    renderClientTabsBar();
   };
 
   if (state.hasProject && state.dirty) {
@@ -131,7 +352,17 @@ export function fecharProjetoParaHome() {
 }
 
 let filtroEmpresaClientes = "todas";
+let cliSearchQuery = "";
+let cliViewMode = (() => {
+  try {
+    const v = localStorage.getItem(CLI_VIEW_KEY);
+    return v === "lista" ? "lista" : "cards";
+  } catch {
+    return "cards";
+  }
+})();
 let _clientesListCache = [];
+let _clientesPendMapCache = { byId: {}, byName: {} };
 
 function _normEmp(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
@@ -234,6 +465,8 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", empresaAtua
             }
           }
         }
+        atualizarGuiaAbaAtiva(state.activeTab);
+        renderClientTabsBar();
         atualizarTituloPagina();
         emit("statusChanged");
         emit("renderAll");
@@ -266,6 +499,14 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", empresaAtua
           atualizarTituloPagina();
           emit("statusChanged");
         }
+        const openTabs = _loadOpenTabs();
+        const tIdx = openTabs.findIndex(t => t.id === id);
+        if (tIdx >= 0) {
+          openTabs[tIdx].cliente = novoNome;
+          openTabs[tIdx].empresa = novaEmpresa;
+          _saveOpenTabs(openTabs);
+        }
+        renderClientTabsBar();
         renderClientesHome();
       }
       close();
@@ -290,6 +531,236 @@ export function abrirModalRenomearCliente({ id = "", nomeAtual = "", empresaAtua
   }, 30);
 }
 
+function _bindClientesItemActions(wrap) {
+  wrap.querySelectorAll(".cli-emp-tag").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      abrirModalRenomearCliente({
+        id: btn.dataset.id || "",
+        nomeAtual: btn.dataset.nome || "",
+        empresaAtual: btn.dataset.empresa || "",
+        isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || ""),
+        focoEmpresa: true
+      });
+    });
+  });
+
+  wrap.querySelectorAll(".cli-pend-btn").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      abrirAtividadesParaCliente(btn.dataset.cliente || "");
+    });
+  });
+
+  wrap.querySelectorAll(".cli-open-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const tid = btn.dataset.path;
+      const existing = _loadOpenTabs().find(t => t.id === tid);
+      abrirClienteNoEditor(tid, existing?.lastTab || null);
+    });
+  });
+
+  wrap.querySelectorAll(".cli-rename-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      abrirModalRenomearCliente({
+        id: btn.dataset.id || "",
+        nomeAtual: btn.dataset.nome || "",
+        empresaAtual: btn.dataset.empresa || "",
+        isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || "")
+      });
+    });
+  });
+
+  wrap.querySelectorAll(".cli-rm-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const targetId = btn.dataset.path || "";
+      const removerGuiaSeExistir = () => {
+        const nextTabs = _loadOpenTabs().filter(t => t.id !== targetId);
+        _saveOpenTabs(nextTabs);
+        if (getActiveClientKey() === targetId) {
+          state.hasProject = false;
+          state.cloudProjectId = "";
+          state.projectPath = "";
+          setDirty(false);
+          try { window.history.replaceState(null, "", "/"); } catch { /* ignore */ }
+          atualizarTituloPagina();
+          emit("statusChanged");
+        }
+        renderClientTabsBar();
+      };
+
+      if (state.cloudMode) {
+        emit("confirm", {
+          title: "Excluir cliente da nuvem?",
+          msg: `Tem certeza que deseja excluir "${btn.dataset.nome || "este cliente"}"? Essa ação remove o projeto do banco de dados da loja.`,
+          okLabel: "Excluir",
+          onOk: async () => {
+            await cloudDeleteProjeto(targetId);
+            removerGuiaSeExistir();
+            emit("toast", { msg: "Cliente excluído.", type: "ok" });
+            renderClientesHome();
+          }
+        });
+        return;
+      }
+      await removerProjetoRecenteAPI(targetId);
+      removerGuiaSeExistir();
+      renderClientesHome();
+    });
+  });
+}
+
+function _getClientesFiltradosOrdenados() {
+  const q = _normEmp(cliSearchQuery);
+  return _clientesListCache
+    .filter(p => {
+      if (filtroEmpresaClientes !== "todas") {
+        const k = _normEmp(p.empresa);
+        if (filtroEmpresaClientes === "__sem__") {
+          if (k) return false;
+        } else if (k !== filtroEmpresaClientes) {
+          return false;
+        }
+      }
+      if (q) {
+        const nomeMatch = _normEmp(p.cliente).includes(q);
+        const empMatch = _normEmp(p.empresa).includes(q);
+        if (!nomeMatch && !empMatch) return false;
+      }
+      return true;
+    })
+    .slice()
+    .sort((a, b) => String(a.cliente || "").localeCompare(String(b.cliente || ""), "pt-BR", { sensitivity: "base" }));
+}
+
+function _refreshClientesItemsOnly() {
+  const wrap = document.getElementById("cli-list-wrap");
+  if (!wrap) return;
+  const openIds = new Set(_loadOpenTabs().map(t => t.id));
+  const listaFiltrada = _getClientesFiltradosOrdenados();
+  const pendMap = _clientesPendMapCache || { byId: {}, byName: {} };
+
+  wrap.className = cliViewMode === "lista" ? "clientes-list-wrap" : "clientes-grid";
+
+  if (!listaFiltrada.length) {
+    wrap.innerHTML = `
+      <div class="empty-state" style="grid-column:1 / -1;">
+        ${iconSvg("users")}
+        <span>Nenhum cliente encontrado${cliSearchQuery ? ` para "${escapeHtml(cliSearchQuery)}"` : " para este filtro de empresa"}.</span>
+      </div>`;
+    return;
+  }
+
+  if (cliViewMode === "lista") {
+    const rowsHtml = listaFiltrada.map(p => {
+      const pid = p.id || p.path;
+      const isOpenTab = openIds.has(pid);
+      const empMeta = getEmpresaTagMeta(p.empresa);
+      const empTagHtml = empMeta
+        ? `<button type="button" class="emp-tag cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" style="color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};" title="Clique para alterar a empresa">${escapeHtml(empMeta.label)}</button>`
+        : (state.cloudMode
+          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa">+ Empresa</button>`
+          : `<span style="color:var(--text-muted);font-size:12px;">—</span>`);
+      const normName = _normEmp(p.cliente);
+      const pendCount = Math.max(
+        pendMap?.byId?.[p.id || ""] || 0,
+        pendMap?.byName?.[normName] || 0
+      );
+      const pendHtml = pendCount > 0
+        ? `<button type="button" class="pill-tag pill-pendencia cli-pend-btn" data-cliente="${escapeHtml(p.cliente || "")}" title="Ver atividades pendentes deste cliente">${pendCount} pendência${pendCount === 1 ? "" : "s"}</button>`
+        : `<span style="color:var(--text-muted);font-size:12px;">—</span>`;
+      const resumo = `${Number(p.slidesCount || 0)} slides · ${Number(p.orcamentoCount || 0)} itens · ${Number(p.pranchasCount || 0)} pranchas`;
+      return `
+        <tr class="${isOpenTab ? "is-open-tab" : ""}">
+          <td>
+            <div class="cli-list-name-cell">
+              <button type="button" class="cli-list-name-btn cli-open-btn" data-path="${escapeHtml(pid)}" ${p.existe ? "" : "disabled"}>${escapeHtml(p.cliente || "Cliente")}</button>
+              ${isOpenTab ? `<span class="pill-tag pill-open-tab">Guia aberta</span>` : ""}
+              ${!p.existe ? `<span class="pill-tag pill-warn">Pasta não encontrada</span>` : ""}
+            </div>
+          </td>
+          <td>${empTagHtml}</td>
+          <td class="cli-list-resumo">${resumo}</td>
+          <td>${pendHtml}</td>
+          <td class="cli-list-date">${escapeHtml(p.atualizadoEm || "—")}</td>
+          <td class="num">
+            <div class="cli-list-acts">
+              <button type="button" class="btn-primary btn-xs cli-open-btn" data-path="${escapeHtml(pid)}" ${p.existe ? "" : "disabled"}>${isOpenTab ? "Ir para guia" : "Abrir"}</button>
+              ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" title="Alterar nome ou empresa">${iconSvg("edit")}</button>` : ""}
+              <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(pid)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+
+    wrap.innerHTML = `
+      <div class="table-scroll">
+        <table class="cli-list-table">
+          <thead>
+            <tr>
+              <th>Cliente (A → Z)</th>
+              <th>Empresa</th>
+              <th>Resumo</th>
+              <th>Pendências</th>
+              <th>Atualizado</th>
+              <th class="num">Ações</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } else {
+    wrap.innerHTML = listaFiltrada.map((p, idx) => {
+      const pid = p.id || p.path;
+      const isOpenTab = openIds.has(pid);
+      const statusBadge = p.existe
+        ? (isOpenTab
+          ? `<span class="pill-tag pill-open-tab">Guia aberta</span>`
+          : `<span class="pill-tag pill-ok">${state.cloudMode ? "Nuvem" : "Pronto"}</span>`)
+        : `<span class="pill-tag pill-warn">Pasta não encontrada</span>`;
+      const empMeta = getEmpresaTagMeta(p.empresa);
+      const empTagHtml = empMeta
+        ? `<button type="button" class="emp-tag cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" style="color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};" title="Clique para alterar a empresa">${escapeHtml(empMeta.label)}</button>`
+        : (state.cloudMode
+          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa">+ Empresa</button>`
+          : "");
+      const normName = _normEmp(p.cliente);
+      const pendCount = Math.max(
+        pendMap?.byId?.[p.id || ""] || 0,
+        pendMap?.byName?.[normName] || 0
+      );
+      const pendPill = pendCount > 0
+        ? `<button type="button" class="pill-tag pill-pendencia cli-pend-btn" data-cliente="${escapeHtml(p.cliente || "")}" title="Ver atividades pendentes deste cliente">${pendCount} pendência${pendCount === 1 ? "" : "s"}</button>`
+        : "";
+      return `
+        <article class="cliente-card ${isOpenTab ? "is-open-tab" : ""}" data-idx="${idx}">
+          <div class="cliente-card-top">
+            <div class="cliente-icon">${iconSvg("users")}</div>
+            <div class="cliente-card-info">
+              <div class="cliente-card-title">${escapeHtml(p.cliente || "Cliente")}</div>
+              <div class="cliente-card-path" title="${escapeHtml(p.pastaProjeto || p.path)}">${escapeHtml(p.atualizadoEm || p.pastaProjeto || p.path)}</div>
+            </div>
+            ${statusBadge}
+          </div>
+          <div class="cliente-card-meta">
+            ${empTagHtml}
+            <span class="pill-tag">${Number(p.slidesCount || 0)} slides</span>
+            <span class="pill-tag">${Number(p.orcamentoCount || 0)} itens no orçamento</span>
+            <span class="pill-tag">${Number(p.pranchasCount || 0)} pranchas</span>
+            ${pendPill}
+          </div>
+          <div class="cliente-card-actions">
+            <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(pid)}" ${p.existe ? "" : "disabled"}>${isOpenTab ? "Ir para guia" : "Abrir"}</button>
+            ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" title="Alterar nome ou empresa">${iconSvg("edit")}</button>` : ""}
+            <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(pid)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  _bindClientesItemActions(wrap);
+}
+
 export async function renderClientesHome() {
   const root = document.getElementById("view-clientes");
   if (!root) return;
@@ -300,7 +771,7 @@ export async function renderClientesHome() {
         <div class="hero-copy">
           <div class="hero-eyebrow">INÍCIO • GESTÃO DE CLIENTES</div>
           <h1 class="hero-title">Meus Clientes</h1>
-          <p class="hero-sub">Abra um projeto existente ou comece um novo cliente direto pela Apresentação e Orçamento — você só precisa do arquivo do Promob no final, para o Detalhamento.</p>
+          <p class="hero-sub">Abra um projeto existente ou comece um novo cliente direto pela Apresentação e Orçamento — os clientes abertos ficam em guias no topo para você alternar sem abrir várias janelas.</p>
         </div>
         <div class="hero-actions">
           <button type="button" class="btn-outline btn-sm" id="cli-btn-abrir-json">${iconSvg("folderOpen")}<span>Abrir arquivo (.json)</span></button>
@@ -310,12 +781,25 @@ export async function renderClientesHome() {
 
       <div class="doc-card">
         <div class="doc-card-head">
-          <span>Projetos Recentes</span>
-          <span class="badge-chip" id="cli-hint-tabs">Dica: use "Nova guia" para trabalhar em vários clientes ao mesmo tempo</span>
+          <span>Clientes (Ordem alfabética)</span>
+          <span class="badge-chip" id="cli-hint-tabs">Dica: cada cliente aberto vira uma guia no topo</span>
         </div>
         <div id="cli-emp-filter" class="emp-filter-bar" style="display:none;"></div>
-        <div id="cli-list-wrap" class="clientes-grid">
-          <div class="empty-state"><span>Carregando projetos recentes...</span></div>
+        <div class="cli-toolbar" id="cli-toolbar" style="display:none;">
+          <div class="cli-search-wrap">
+            ${iconSvg("search")}
+            <input type="search" id="cli-search" placeholder="Buscar cliente ou empresa..." value="${escapeHtml(cliSearchQuery)}" autocomplete="off">
+          </div>
+          <div class="cli-toolbar-right">
+            <span class="cli-sort-pill">Ordem: A → Z</span>
+            <div class="seg-toggle" role="tablist" aria-label="Modo de visualização dos clientes">
+              <button type="button" class="seg-btn ${cliViewMode === "cards" ? "active" : ""}" data-cview="cards" title="Ver como cards">${iconSvg("grid")}<span>Cards</span></button>
+              <button type="button" class="seg-btn ${cliViewMode === "lista" ? "active" : ""}" data-cview="lista" title="Ver como lista compacta">${iconSvg("list")}<span>Lista</span></button>
+            </div>
+          </div>
+        </div>
+        <div id="cli-list-wrap" class="${cliViewMode === "lista" ? "clientes-list-wrap" : "clientes-grid"}">
+          <div class="empty-state"><span>Carregando clientes...</span></div>
         </div>
       </div>
     </div>`;
@@ -342,6 +826,7 @@ export async function renderClientesHome() {
     ]);
     const lista = listaRaw || [];
     _clientesListCache = lista;
+    _clientesPendMapCache = pendMap || { byId: {}, byName: {} };
     if (!wrap) return;
     if (!lista.length) {
       wrap.innerHTML = `
@@ -384,7 +869,22 @@ export async function renderClientesHome() {
       filterBar.querySelectorAll(".emp-filter-btn[data-emp-filter]").forEach(b => {
         b.addEventListener("click", () => {
           filtroEmpresaClientes = b.dataset.empFilter || "todas";
-          renderClientesHome();
+          filterBar.querySelectorAll(".emp-filter-btn[data-emp-filter]").forEach(el => {
+            const isAct = el.dataset.empFilter === filtroEmpresaClientes;
+            el.classList.toggle("active", isAct);
+            if (!isAct) el.removeAttribute("style");
+          });
+          const curOpt = empOpts.find(o => _normEmp(o) === filtroEmpresaClientes);
+          if (curOpt) {
+            const meta = getEmpresaTagMeta(curOpt);
+            const activeBtn = filterBar.querySelector(`.emp-filter-btn[data-emp-filter="${filtroEmpresaClientes}"]`);
+            if (activeBtn && meta) {
+              activeBtn.style.background = meta.bg;
+              activeBtn.style.color = meta.color;
+              activeBtn.style.borderColor = meta.border;
+            }
+          }
+          _refreshClientesItemsOnly();
         });
       });
       filterBar.querySelector("#cli-btn-empresas")?.addEventListener("click", () => {
@@ -392,121 +892,26 @@ export async function renderClientesHome() {
       });
     }
 
-    const listaFiltrada = lista.filter(p => {
-      if (filtroEmpresaClientes === "todas") return true;
-      const k = _normEmp(p.empresa);
-      if (filtroEmpresaClientes === "__sem__") return !k;
-      return k === filtroEmpresaClientes;
-    });
-
-    if (!listaFiltrada.length) {
-      wrap.innerHTML = `
-        <div class="empty-state" style="grid-column:1 / -1;">
-          ${iconSvg("users")}
-          <span>Nenhum cliente encontrado para este filtro de empresa.</span>
-        </div>`;
-      return;
+    const toolbar = document.getElementById("cli-toolbar");
+    if (toolbar) {
+      toolbar.style.display = "flex";
+      const searchInp = document.getElementById("cli-search");
+      searchInp?.addEventListener("input", (e) => {
+        cliSearchQuery = e.target.value || "";
+        _refreshClientesItemsOnly();
+      });
+      toolbar.querySelectorAll("[data-cview]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.cview === "lista" ? "lista" : "cards";
+          cliViewMode = next;
+          try { localStorage.setItem(CLI_VIEW_KEY, next); } catch { /* ignore */ }
+          toolbar.querySelectorAll("[data-cview]").forEach(b => b.classList.toggle("active", b.dataset.cview === next));
+          _refreshClientesItemsOnly();
+        });
+      });
     }
 
-    wrap.innerHTML = listaFiltrada.map((p, idx) => {
-      const urlNovaGuia = state.cloudMode
-        ? `/?projetoId=${encodeURIComponent(p.id || p.path)}`
-        : `/?projeto=${encodeURIComponent(p.path)}`;
-      const statusBadge = p.existe
-        ? `<span class="pill-tag pill-ok">${state.cloudMode ? "Nuvem" : "Pronto"}</span>`
-        : `<span class="pill-tag pill-warn">Pasta não encontrada</span>`;
-      const empMeta = getEmpresaTagMeta(p.empresa);
-      const empTagHtml = empMeta
-        ? `<button type="button" class="emp-tag cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" style="color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};" title="Clique para alterar a empresa">${escapeHtml(empMeta.label)}</button>`
-        : (state.cloudMode
-          ? `<button type="button" class="emp-tag emp-tag-empty cli-emp-tag" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="" title="Clique para definir a empresa">+ Empresa</button>`
-          : "");
-      const normName = _normEmp(p.cliente);
-      const pendCount = Math.max(
-        pendMap?.byId?.[p.id || ""] || 0,
-        pendMap?.byName?.[normName] || 0
-      );
-      const pendPill = pendCount > 0
-        ? `<button type="button" class="pill-tag pill-pendencia cli-pend-btn" data-cliente="${escapeHtml(p.cliente || "")}" title="Ver atividades pendentes deste cliente">${pendCount} pendência${pendCount === 1 ? "" : "s"}</button>`
-        : "";
-      return `
-        <article class="cliente-card" data-idx="${idx}">
-          <div class="cliente-card-top">
-            <div class="cliente-icon">${iconSvg("users")}</div>
-            <div class="cliente-card-info">
-              <div class="cliente-card-title">${escapeHtml(p.cliente || "Cliente")}</div>
-              <div class="cliente-card-path" title="${escapeHtml(p.pastaProjeto || p.path)}">${escapeHtml(p.atualizadoEm || p.pastaProjeto || p.path)}</div>
-            </div>
-            ${statusBadge}
-          </div>
-          <div class="cliente-card-meta">
-            ${empTagHtml}
-            <span class="pill-tag">${Number(p.slidesCount || 0)} slides</span>
-            <span class="pill-tag">${Number(p.orcamentoCount || 0)} itens no orçamento</span>
-            <span class="pill-tag">${Number(p.pranchasCount || 0)} pranchas</span>
-            ${pendPill}
-          </div>
-          <div class="cliente-card-actions">
-            <button type="button" class="btn-primary btn-sm cli-open-btn" data-path="${escapeHtml(p.id || p.path)}" ${p.existe ? "" : "disabled"}>Abrir aqui</button>
-            <a href="${escapeHtml(urlNovaGuia)}" target="_blank" rel="noopener" class="btn-outline btn-sm cli-tab-btn" style="text-decoration:none;">${iconSvg("externalLink")}<span>Nova guia</span></a>
-            ${state.cloudMode ? `<button type="button" class="btn-outline btn-xs cli-rename-btn" data-id="${escapeHtml(p.id || "")}" data-nome="${escapeHtml(p.cliente || "Cliente")}" data-empresa="${escapeHtml(p.empresa || "")}" title="Alterar nome ou empresa">${iconSvg("edit")}</button>` : ""}
-            <button type="button" class="btn-outline btn-xs cli-rm-btn" data-path="${escapeHtml(p.id || p.path)}" data-nome="${escapeHtml(p.cliente || "Cliente")}" title="${state.cloudMode ? "Excluir projeto da nuvem" : "Remover da lista de recentes (não apaga arquivos)"}">${iconSvg(state.cloudMode ? "trash" : "x")}</button>
-          </div>
-        </article>`;
-    }).join("");
-
-    wrap.querySelectorAll(".cli-emp-tag").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        abrirModalRenomearCliente({
-          id: btn.dataset.id || "",
-          nomeAtual: btn.dataset.nome || "",
-          empresaAtual: btn.dataset.empresa || "",
-          isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || ""),
-          focoEmpresa: true
-        });
-      });
-    });
-
-    wrap.querySelectorAll(".cli-pend-btn").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        abrirAtividadesParaCliente(btn.dataset.cliente || "");
-      });
-    });
-
-    wrap.querySelectorAll(".cli-open-btn").forEach(btn => {
-      btn.addEventListener("click", () => abrirClienteNoEditor(btn.dataset.path));
-    });
-    wrap.querySelectorAll(".cli-rename-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        abrirModalRenomearCliente({
-          id: btn.dataset.id || "",
-          nomeAtual: btn.dataset.nome || "",
-          empresaAtual: btn.dataset.empresa || "",
-          isProjetoAberto: state.hasProject && state.cloudProjectId === (btn.dataset.id || "")
-        });
-      });
-    });
-    wrap.querySelectorAll(".cli-rm-btn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        if (state.cloudMode) {
-          emit("confirm", {
-            title: "Excluir cliente da nuvem?",
-            msg: `Tem certeza que deseja excluir "${btn.dataset.nome || "este cliente"}"? Essa ação remove o projeto do banco de dados da loja.`,
-            okLabel: "Excluir",
-            onOk: async () => {
-              await cloudDeleteProjeto(btn.dataset.path);
-              emit("toast", { msg: "Cliente excluído.", type: "ok" });
-              renderClientesHome();
-            }
-          });
-          return;
-        }
-        await removerProjetoRecenteAPI(btn.dataset.path);
-        renderClientesHome();
-      });
-    });
+    _refreshClientesItemsOnly();
   } catch (err) {
     if (wrap) wrap.innerHTML = `<div class="doc-alert err">Erro ao carregar clientes: ${escapeHtml(err.message)}</div>`;
   }

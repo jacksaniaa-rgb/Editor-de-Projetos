@@ -5731,6 +5731,7 @@ export function setActiveTab(tab) {
   document.querySelectorAll(".nav-item[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === state.activeTab));
   document.getElementById("btn-meus-clientes")?.classList.toggle("active", state.activeTab === "clientes");
   emit("statusChanged");
+  emit("tabChanged", state.activeTab);
 
   if (state.activeTab === "clientes") renderClientesHome();
   else if (state.activeTab === "orcamento") renderOrcamento();
