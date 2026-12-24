@@ -3766,6 +3766,35 @@ button.emp-tag:hover { filter: brightness(0.96); }
   outline: none;
   box-shadow: none;
 }
+.ativ-lista-opts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.ativ-lista-textarea {
+  width: 100%;
+  min-height: 220px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  resize: vertical;
+}
+.ativ-lista-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
 
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }

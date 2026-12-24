@@ -79,6 +79,10 @@ const ativState = {
   quickEmpresa: "",
   quickStatus: "a_fazer",
   editingItem: null,
+  listModalOpen: false,
+  listModalEmpresa: "todas",
+  listModalCliente: "",
+  listModalUrgentes: false,
   voiceAutoSave: localStorage.getItem("ed_voice_auto_save") !== "0",
   isListening: false,
   recognition: null
@@ -101,6 +105,8 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
   const raw = String(textoBruto || "").trim();
   const norm = normKey(raw);
   const out = {
+    acao: "criar",
+    somenteUrgentes: false,
     titulo: raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "",
     cliente: "",
     empresa: "",
@@ -111,6 +117,15 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
     prazo: null
   };
   if (!norm) return out;
+
+  // 0) Intenção de gerar lista/resumo de pendências (ex.: "faça uma lista de coisas pendentes da df")
+  const isListaPedido =
+    /\b(faca|faz|fazer|gera|gerar|monta|montar|cria|criar|mostra|mostrar|listar|liste|resumo|relatorio|ver|quais|me\s+passa|manda|enviar)\b.*\b(pendencia|pendencias|pendente|pendentes|tarefas|coisas\s+pendentes|projetos\s+pendentes|lista\s+(?:de\s+(?:pendencias|tarefas|coisas\s+pendentes|projetos\s+pendentes)|da\s+|do\s+|dos\s+meus|das\s+minhas|de\s+hoje|urgente))\b/.test(norm)
+    || /^\s*(lista|resumo|pendencias)\b(?!\s+de\s+(?:ferragens|compras|materiais|vidros|led|pecas|cortes|acessorios))/.test(norm);
+  if (isListaPedido) {
+    out.acao = "listar";
+    out.somenteUrgentes = /\burgent/.test(norm);
+  }
 
   // 1) Status / Prioridade
   if (/\b(urgente|urgencia|pra ontem|prioridade alta|super urgente)\b/.test(norm)) {
@@ -221,7 +236,7 @@ export function parseComandoVozPendencia(textoBruto, projetos = []) {
     out.empresa = "Studio Z";
   } else if (/\bstudio\s*g\b/.test(norm)) {
     out.empresa = "Studio G";
-  } else if (/\b(meu|minha|particular|cliente\s+meu)\b/.test(norm)) {
+  } else if (/\b(meu|meus|minha|minhas|particular|cliente\s+meu)\b/.test(norm)) {
     out.empresa = "Meu";
   }
 
@@ -1255,19 +1270,111 @@ async function loadAtividadesData(force = false) {
   }
 }
 
-function resolverEmpresaAtividade(it) {
+function resolverEmpresaAtividade(it, projetosCacheRef = null) {
   const direta = String(it?.empresa || "").trim();
   if (direta) return direta;
+  const cache = projetosCacheRef || ativState.projetosCache || [];
   if (it?.projeto_id) {
-    const byId = ativState.projetosCache.find(p => String(p.id || p.projetoId || "") === String(it.projeto_id));
+    const byId = cache.find(p => String(p.id || p.projetoId || "") === String(it.projeto_id));
     if (byId?.empresa) return String(byId.empresa).trim();
   }
   const cliKey = normKey(it?.cliente);
   if (cliKey) {
-    const byName = ativState.projetosCache.find(p => normKey(p.cliente) === cliKey);
+    const byName = cache.find(p => normKey(p.cliente) === cliKey);
     if (byName?.empresa) return String(byName.empresa).trim();
   }
   return "";
+}
+
+export function gerarTextoListaPendencias(items, { empresa = "", cliente = "", somenteUrgentes = false, projetosCache = [] } = {}) {
+  const empFiltro = empresa && empresa !== "todas" ? normKey(empresa) : "";
+  const cliFiltro = normKey(cliente);
+  const hojeStr = hojeISO();
+  const hojeBr = hojeDDMMYYYY();
+
+  const statusPeso = { urgente: 0, fazendo: 1, aguardando: 2, a_fazer: 3, concluido: 4 };
+  const statusEmoji = { urgente: "🔴", fazendo: "🔵", aguardando: "🟡", a_fazer: "⚪", concluido: "🟢" };
+  const statusLabel = { urgente: "Urgente", fazendo: "Fazendo", aguardando: "Aguardando", a_fazer: "A fazer", concluido: "Concluído" };
+
+  const abertas = (items || []).filter(it => {
+    if (!it || it.status === "concluido") return false;
+    if (somenteUrgentes && it.status !== "urgente" && it.prioridade !== "alta") return false;
+    if (empFiltro) {
+      const ek = normKey(resolverEmpresaAtividade(it, projetosCache));
+      if (empFiltro === "__sem__") {
+        if (ek) return false;
+      } else if (ek !== empFiltro) {
+        return false;
+      }
+    }
+    if (cliFiltro) {
+      const ck = normKey(it.cliente);
+      if (!ck.includes(cliFiltro)) return false;
+    }
+    return true;
+  });
+
+  if (!abertas.length) {
+    return { texto: "Nenhuma pendência em aberto para este filtro.", total: 0, totalClientes: 0 };
+  }
+
+  const porCliente = new Map();
+  for (const it of abertas) {
+    const nome = String(it.cliente || "").trim() || "Geral / Sem cliente";
+    const key = normKey(nome);
+    if (!porCliente.has(key)) porCliente.set(key, { nome, itens: [] });
+    porCliente.get(key).itens.push(it);
+  }
+
+  const gruposOrd = Array.from(porCliente.values()).sort((a, b) => {
+    const aGeral = a.nome === "Geral / Sem cliente";
+    const bGeral = b.nome === "Geral / Sem cliente";
+    if (aGeral !== bGeral) return aGeral ? 1 : -1;
+    return a.nome.localeCompare(b.nome, "pt-BR");
+  });
+
+  const empTitulo = empFiltro === "__sem__"
+    ? "SEM EMPRESA"
+    : (empFiltro ? String(empresa).trim().toUpperCase() : "TODAS AS EMPRESAS");
+  const extraParts = [];
+  if (somenteUrgentes) extraParts.push("SÓ URGENTES");
+  if (cliente) extraParts.push(cliente.toUpperCase());
+  const tituloLinha = `📋 *LISTA DE PENDÊNCIAS — ${empTitulo}${extraParts.length ? " (" + extraParts.join(" · ") + ")" : ""}* (${hojeBr})`;
+
+  const lines = [
+    tituloLinha,
+    `Total: ${abertas.length} ${abertas.length === 1 ? "pendência em aberto" : "pendências em aberto"}`
+  ];
+
+  for (const grp of gruposOrd) {
+    grp.itens.sort((a, b) => {
+      const pa = statusPeso[a.status] ?? 3;
+      const pb = statusPeso[b.status] ?? 3;
+      if (pa !== pb) return pa - pb;
+      const da = a.prazo ? String(a.prazo).slice(0, 10) : "9999-12-31";
+      const db = b.prazo ? String(b.prazo).slice(0, 10) : "9999-12-31";
+      return da.localeCompare(db);
+    });
+    const empGrp = !empFiltro ? resolverEmpresaAtividade(grp.itens[0], projetosCache) : "";
+    lines.push("");
+    lines.push(`*${grp.nome}*${empGrp ? ` (${empGrp})` : ""}`);
+    for (const it of grp.itens) {
+      const em = statusEmoji[it.status] || "⚪";
+      const stL = statusLabel[it.status] || "A fazer";
+      const datas = [];
+      const rec = resolverDataRecebimento(it);
+      if (rec) datas.push(`Receb.: ${fmtPrazoCurto(rec)}`);
+      if (it.prazo) {
+        const pzStr = fmtPrazoCurto(it.prazo);
+        const sub = fmtControlePrazoSub(it, hojeStr).replace(/^\s*•\s*/, "");
+        datas.push(`Entrega: ${pzStr}${sub ? ` (${sub})` : ""}`);
+      }
+      const sufixoDatas = datas.length ? ` — ${datas.join(" | ")}` : "";
+      lines.push(`• ${em} [${stL}] ${String(it.titulo || "").trim()}${sufixoDatas}`);
+    }
+  }
+
+  return { texto: lines.join("\n"), total: abertas.length, totalClientes: gruposOrd.length };
 }
 
 function getFilteredAtividades() {
@@ -1362,6 +1469,53 @@ function buildAtivEditModalHtml() {
         <div class="modal-actions" style="margin-top:14px;">
           <button type="button" class="btn-outline btn-sm" id="ativ-e-cancel">Cancelar</button>
           <button type="button" class="btn-primary btn-sm" id="ativ-e-save">Salvar</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildAtivListaModalHtml(empOptsAtiv = []) {
+  if (!ativState.listModalOpen) return "";
+  const empFiltro = ativState.listModalEmpresa || "todas";
+  const empLabel = empFiltro === "todas" ? "" : (empFiltro === "__sem__" ? "__sem__" : (empOptsAtiv.find(o => normKey(o) === normKey(empFiltro)) || empFiltro));
+  const res = gerarTextoListaPendencias(ativState.items, {
+    empresa: empLabel,
+    cliente: ativState.listModalCliente,
+    somenteUrgentes: ativState.listModalUrgentes,
+    projetosCache: ativState.projetosCache
+  });
+  return `
+    <div class="modal-backdrop open" id="ativ-lista-modal">
+      <div class="modal-box" style="max-width:600px;">
+        <div class="modal-title">Lista de Pendências (pronta para WhatsApp)</div>
+        <div class="emp-quick-chips" id="ativ-lista-emp-chips" style="margin-top:8px;">
+          <button type="button" class="emp-quick-chip ${empFiltro === "todas" ? "active" : ""}" data-lemp="todas">Todas</button>
+          ${empOptsAtiv.map(o => {
+            const k = normKey(o);
+            const active = empFiltro === k || normKey(empFiltro) === k;
+            return `<button type="button" class="emp-quick-chip ${active ? "active" : ""}" data-lemp="${escapeHtml(k)}">${escapeHtml(o)}</button>`;
+          }).join("")}
+          <button type="button" class="emp-quick-chip emp-quick-clear ${empFiltro === "__sem__" ? "active" : ""}" data-lemp="__sem__">Sem empresa</button>
+        </div>
+        <div class="ativ-lista-opts">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text);cursor:pointer;">
+            <input type="checkbox" id="ativ-lista-urg" ${ativState.listModalUrgentes ? "checked" : ""}>
+            <span>Só urgentes / prioridade alta</span>
+          </label>
+          ${ativState.listModalCliente ? `
+            <span class="pill-tag" style="display:inline-flex;align-items:center;gap:5px;">
+              Cliente: ${escapeHtml(ativState.listModalCliente)}
+              <button type="button" id="ativ-lista-clear-cli" style="border:none;background:none;padding:0 2px;cursor:pointer;color:inherit;font-weight:700;" title="Remover filtro de cliente">×</button>
+            </span>` : ""}
+        </div>
+        <textarea id="ativ-lista-txt" class="ativ-lista-textarea" rows="12">${escapeHtml(res.texto)}</textarea>
+        <div class="ativ-lista-foot">
+          <span class="sub-note" id="ativ-lista-count">${res.total} ${res.total === 1 ? "pendência" : "pendências"} • ${res.totalClientes} ${res.totalClientes === 1 ? "cliente" : "clientes"}</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-outline btn-sm" id="ativ-lista-close">Fechar</button>
+            <button type="button" class="btn-outline btn-sm" id="ativ-lista-wa">${iconSvg("externalLink")}<span>Abrir WhatsApp</span></button>
+            <button type="button" class="btn-primary btn-sm" id="ativ-lista-copy">${iconSvg("copy")}<span>Copiar texto</span></button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -1613,6 +1767,9 @@ export async function renderAtividades(forceReload = false) {
           <h1 class="hero-title">Gerenciar Projetos</h1>
           <p class="hero-sub">Acompanhe tudo o que precisa ser feito para cada cliente — clique nas pílulas coloridas para atualizar status e prioridade em 1 toque.</p>
         </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-primary btn-sm" id="ativ-btn-gerar-lista" title="Montar lista organizada de pendências pronta para copiar ou enviar no WhatsApp">${iconSvg("fileText")}<span>Gerar Lista / WhatsApp</span></button>
+        </div>
       </section>
 
       <div class="gestao-kpis gestao-kpis-5">
@@ -1703,7 +1860,8 @@ export async function renderAtividades(forceReload = false) {
 
       <div class="monday-groups-wrap">${groupsHtml}</div>
     </div>
-    ${buildAtivEditModalHtml()}`;
+    ${buildAtivEditModalHtml()}
+    ${buildAtivListaModalHtml(empOptsAtiv)}`;
 
   wireAtividadesEvents(root);
 }
@@ -1781,6 +1939,24 @@ function wireAtividadesEvents(root) {
       const spoken = (finalTxt || lastTranscript).trim();
       if (!spoken) return;
       const parsed = parseComandoVozPendencia(spoken, ativState.projetosCache);
+
+      // Pedido de lista por voz (ex.: "faça uma lista de coisas pendentes da df")
+      if (parsed.acao === "listar") {
+        if (qTit) qTit.value = "";
+        if (parsed.empresa) {
+          ativState.filtroEmpresa = normKey(parsed.empresa);
+          ativState.listModalEmpresa = normKey(parsed.empresa);
+        } else {
+          ativState.listModalEmpresa = "todas";
+        }
+        ativState.listModalCliente = parsed.cliente || "";
+        ativState.listModalUrgentes = !!parsed.somenteUrgentes;
+        ativState.listModalOpen = true;
+        emit("toast", { msg: "Lista pronta! Clique em Copiar texto para mandar no WhatsApp.", type: "ok" });
+        renderAtividades();
+        return;
+      }
+
       if (qTit) qTit.value = parsed.titulo;
       if (qCli && parsed.cliente) qCli.value = parsed.cliente;
       if (qEmp && parsed.empresa) qEmp.value = parsed.empresa;
@@ -1848,10 +2024,63 @@ function wireAtividadesEvents(root) {
     });
   });
 
+  root.querySelector("#ativ-btn-gerar-lista")?.addEventListener("click", () => {
+    ativState.listModalEmpresa = ativState.filtroEmpresa || "todas";
+    ativState.listModalCliente = "";
+    ativState.listModalUrgentes = false;
+    ativState.listModalOpen = true;
+    renderAtividades();
+  });
+
+  if (ativState.listModalOpen) {
+    const closeLs = () => { ativState.listModalOpen = false; renderAtividades(); };
+    root.querySelector("#ativ-lista-close")?.addEventListener("click", closeLs);
+    root.querySelector("#ativ-lista-modal")?.addEventListener("click", (e) => { if (e.target.id === "ativ-lista-modal") closeLs(); });
+    root.querySelectorAll("#ativ-lista-emp-chips .emp-quick-chip").forEach(b => {
+      b.addEventListener("click", () => {
+        ativState.listModalEmpresa = b.dataset.lemp || "todas";
+        renderAtividades();
+      });
+    });
+    root.querySelector("#ativ-lista-urg")?.addEventListener("change", (e) => {
+      ativState.listModalUrgentes = !!e.target.checked;
+      renderAtividades();
+    });
+    root.querySelector("#ativ-lista-clear-cli")?.addEventListener("click", () => {
+      ativState.listModalCliente = "";
+      renderAtividades();
+    });
+    root.querySelector("#ativ-lista-copy")?.addEventListener("click", async () => {
+      const ta = root.querySelector("#ativ-lista-txt");
+      const txt = ta?.value || "";
+      try {
+        await navigator.clipboard.writeText(txt);
+      } catch {
+        if (ta) { ta.select(); document.execCommand("copy"); }
+      }
+      emit("toast", { msg: "Lista copiada! É só colar no WhatsApp.", type: "ok" });
+    });
+    root.querySelector("#ativ-lista-wa")?.addEventListener("click", () => {
+      const txt = root.querySelector("#ativ-lista-txt")?.value || "";
+      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, "_blank", "noopener");
+    });
+  }
+
   root.querySelector("#ativ-quick-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const titulo = String(root.querySelector("#ativ-q-titulo")?.value || "").trim();
     if (!titulo) return;
+    // Se digitou um pedido de lista no campo rápido, abre a lista em vez de criar tarefa
+    const checkCmd = parseComandoVozPendencia(titulo, ativState.projetosCache);
+    if (checkCmd.acao === "listar") {
+      ativState.listModalEmpresa = checkCmd.empresa ? normKey(checkCmd.empresa) : "todas";
+      ativState.listModalCliente = checkCmd.cliente || "";
+      ativState.listModalUrgentes = !!checkCmd.somenteUrgentes;
+      ativState.listModalOpen = true;
+      if (checkCmd.empresa) ativState.filtroEmpresa = normKey(checkCmd.empresa);
+      renderAtividades();
+      return;
+    }
     const cliente = String(root.querySelector("#ativ-q-cliente")?.value || "").trim();
     const matchedProj = ativState.projetosCache.find(p => normKey(p.cliente) === normKey(cliente));
     const empSel = String(root.querySelector("#ativ-q-empresa")?.value || "").trim();
