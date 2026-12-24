@@ -1,5 +1,5 @@
 /* Service Worker minimalista — StudioPlano (network-first para shell estático) */
-const CACHE_NAME = "studioplano-shell-v30";
+const CACHE_NAME = "studioplano-shell-v31";
 const SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -7,7 +7,8 @@ const SHELL_URLS = [
   "/static/favicon.svg",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
-  "/static/icons/apple-touch-icon.png"
+  "/static/icons/apple-touch-icon.png",
+  "/static/fundo_canva_df.jpg"
 ];
 
 self.addEventListener("install", (event) => {

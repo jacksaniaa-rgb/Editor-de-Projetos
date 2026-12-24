@@ -12,6 +12,7 @@ import io
 import math
 import os
 import re
+import unicodedata
 from typing import Any
 
 import pymupdf
@@ -256,8 +257,66 @@ def _processar_imagem_para_bloco(
     return buf.getvalue(), off_x, off_y, draw_w, draw_h
 
 
+_CANVA_DF_BG_CACHE: bytes | None = None
+_CANVA_DF_DEFAULT_BGS = {"#545454", "#4f4f4f", "#676765", "#686868", "#666666"}
+
+
+def _norm_wm_text(s: str | None) -> str:
+    raw = unicodedata.normalize("NFKD", str(s or ""))
+    clean = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return clean.lower().strip()
+
+
+def _obter_fundo_canva_df(pag: dict[str, Any], tema: dict[str, Any], config: dict[str, Any], app_dir: str) -> bytes | None:
+    global _CANVA_DF_BG_CACHE
+    if not (pag.get("marcaDagua") and tema.get("marcaDaguaAtiva", True)):
+        return None
+    bg_hex = str(pag.get("fundoCor") or tema.get("corFundo") or "#545454").strip().lower()
+    if bg_hex not in _CANVA_DF_DEFAULT_BGS:
+        return None
+    wm_txt = _norm_wm_text(tema.get("marcaDaguaTexto") or (config.get("empresa") or {}).get("nomeFantasia") or "DF Móveis Planejados")
+    if wm_txt not in {"", "df moveis planejados", "df moveis"}:
+        return None
+    if _CANVA_DF_BG_CACHE is None:
+        fp = os.path.join(app_dir, "static", "fundo_canva_df.jpg")
+        if os.path.isfile(fp):
+            try:
+                with open(fp, "rb") as f:
+                    _CANVA_DF_BG_CACHE = f.read()
+            except Exception:
+                return None
+    return _CANVA_DF_BG_CACHE
+
+
+def _load_serif_pil_font(size: int):
+    cands = [
+        r"C:\Windows\Fonts\georgia.ttf",
+        r"C:\Windows\Fonts\times.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    ]
+    for p in cands:
+        if os.path.isfile(p):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
+    try:
+        buf = bytes(pymupdf.Font("tiro").buffer)
+        return ImageFont.truetype(io.BytesIO(buf), size)
+    except Exception:
+        try:
+            import documentos_export as _docex
+            return _docex._load_pil_font(size, bold=False)
+        except Exception:
+            try:
+                return ImageFont.load_default(size=size)
+            except TypeError:
+                return ImageFont.load_default()
+
+
 def _gerar_marcadagua_png(texto: str, opacidade: float = 0.14) -> bytes:
-    """Cria overlay RGBA diagonal transparente para a marca d'água 1920x1080."""
+    """Cria overlay RGBA diagonal transparente (serifada 45° estilo Canva) para marca d'água 1920x1080."""
     txt = str(texto or "").strip() or "DF Móveis Planejados"
     op = max(0.02, min(0.6, float(opacidade or 0.14)))
     alpha = int(255 * op)
@@ -265,36 +324,17 @@ def _gerar_marcadagua_png(texto: str, opacidade: float = 0.14) -> bytes:
     img = Image.new("RGBA", (int(CANVAS_W), int(CANVAS_H)), (0, 0, 0, 0))
     tile = Image.new("RGBA", (int(CANVAS_W * 1.6), int(CANVAS_H * 1.6)), (0, 0, 0, 0))
     draw = ImageDraw.Draw(tile)
-    try:
-        import documentos_export as _docex
-        font = _docex._load_pil_font(36, bold=True)
-    except Exception:
-        font_path = r"C:\Windows\Fonts\arialbd.ttf"
-        if not os.path.isfile(font_path):
-            font_path = r"C:\Windows\Fonts\arial.ttf"
-        try:
-            if os.path.isfile(font_path):
-                font = ImageFont.truetype(font_path, 36)
-            else:
-                try:
-                    font = ImageFont.load_default(size=36)
-                except TypeError:
-                    font = ImageFont.load_default()
-        except Exception:
-            try:
-                font = ImageFont.load_default(size=36)
-            except TypeError:
-                font = ImageFont.load_default()
+    font = _load_serif_pil_font(28)
 
-    tw = draw.textlength(txt, font=font) if hasattr(draw, "textlength") else len(txt) * 18
-    step_x = int(max(360, tw + 150))
-    step_y = 175
+    tw = draw.textlength(txt, font=font) if hasattr(draw, "textlength") else len(txt) * 14
+    step_x = int(max(310, tw + 90))
+    step_y = 140
     for row_i, y in enumerate(range(-200, tile.height + 200, step_y)):
         x_off = (row_i % 2) * (step_x // 2)
         for x in range(-300 + x_off, tile.width + 300, step_x):
             draw.text((x, y), txt, font=font, fill=(255, 255, 255, alpha))
 
-    rot = tile.rotate(24, resample=Image.Resampling.BICUBIC, expand=False)
+    rot = tile.rotate(45, resample=Image.Resampling.BICUBIC, expand=False)
     cx = (rot.width - img.width) // 2
     cy = (rot.height - img.height) // 2
     cropped = rot.crop((cx, cy, cx + img.width, cy + img.height))
@@ -425,8 +465,11 @@ def gerar_apresentacao_pdf(projeto: dict[str, Any], config: dict[str, Any], proj
         bg_rgb = _hex_to_rgb01(bg_hex, (84/255, 84/255, 84/255))
         page.draw_rect(pymupdf.Rect(0, 0, W, H), color=None, fill=bg_rgb)
 
-        # Marca d'água opcional de fundo
-        if pag.get("marcaDagua") and tema.get("marcaDaguaAtiva", True):
+        # Fundo oficial Canva (DF) ou marca d'água dinâmica
+        canva_bg = _obter_fundo_canva_df(pag, tema, config, app_dir)
+        if canva_bg:
+            page.insert_image(pymupdf.Rect(0, 0, W, H), stream=canva_bg, keep_proportion=False)
+        elif pag.get("marcaDagua") and tema.get("marcaDaguaAtiva", True):
             wm_txt = str(tema.get("marcaDaguaTexto") or (config.get("empresa") or {}).get("nomeFantasia") or "DF Móveis Planejados")
             wm_op = float(tema.get("marcaDaguaOpacidade", 0.14) or 0.14)
             key = (wm_txt, wm_op)
@@ -577,8 +620,11 @@ def gerar_apresentacao_pptx(projeto: dict[str, Any], config: dict[str, Any], pro
         bg_hex = pag.get("fundoCor") or tema.get("corFundo") or "#545454"
         _pptx_set_bg(slide, bg_hex)
 
-        # Marca d'água opcional de fundo (imagem transparente leve sem atrapalhar seleção dos blocos à frente)
-        if pag.get("marcaDagua") and tema.get("marcaDaguaAtiva", True):
+        # Fundo oficial Canva (DF) ou marca d'água dinâmica transparente
+        canva_bg = _obter_fundo_canva_df(pag, tema, config, app_dir)
+        if canva_bg:
+            slide.shapes.add_picture(io.BytesIO(canva_bg), Inches(0), Inches(0), width=Inches(PPTX_W_IN), height=Inches(PPTX_H_IN))
+        elif pag.get("marcaDagua") and tema.get("marcaDaguaAtiva", True):
             wm_txt = str(tema.get("marcaDaguaTexto") or (config.get("empresa") or {}).get("nomeFantasia") or "DF Móveis Planejados")
             wm_op = float(tema.get("marcaDaguaOpacidade", 0.14) or 0.14)
             key = (wm_txt, wm_op)

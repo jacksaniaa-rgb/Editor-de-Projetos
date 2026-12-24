@@ -39,6 +39,20 @@ function countPendingCloudImagesAp() {
 
 const AP_W = 1920;
 const AP_H = 1080;
+const CANVA_DF_BG_URL = "/static/fundo_canva_df.jpg";
+const CANVA_DF_DEFAULT_BGS = new Set(["#545454", "#4f4f4f", "#676765", "#686868", "#666666"]);
+
+function _normWm(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+function deveUsarFundoCanvaDf(slide, tema) {
+  if (!slide?.marcaDagua || tema?.marcaDaguaAtiva === false) return false;
+  const txt = _normWm(tema?.marcaDaguaTexto || getApConfig().marcaDaguaTexto);
+  if (txt && txt !== "df moveis planejados" && txt !== "df moveis") return false;
+  const bg = String(slide.fundoCor || tema?.corFundo || "#545454").trim().toLowerCase();
+  return CANVA_DF_DEFAULT_BGS.has(bg);
+}
 
 let activeSlideIdx = 0;
 let selectedBlockId = null;
@@ -50,6 +64,72 @@ export function resetApresentacaoCache() {
   activeSlideIdx = 0;
   selectedBlockId = null;
   apDrag = null;
+}
+
+function selecionarSlideApresentacao(idx, { scrollThumb = true } = {}) {
+  const paginas = state.projeto.apresentacao?.paginas || [];
+  if (!paginas.length) return;
+  const next = Math.max(0, Math.min(paginas.length - 1, Number(idx) || 0));
+  if (next === activeSlideIdx && selectedBlockId === null) {
+    if (scrollThumb) {
+      document.querySelector("#ap-slides-list .ap-slide-card.active")?.scrollIntoView({ block: "nearest" });
+    }
+    return;
+  }
+  activeSlideIdx = next;
+  selectedBlockId = null;
+  renderSlidesList();
+  renderStageAp();
+  renderBlockProps();
+  syncSlideToolbarInputs();
+  if (scrollThumb) {
+    document.querySelector("#ap-slides-list .ap-slide-card.active")?.scrollIntoView({ block: "nearest" });
+  }
+}
+
+export function navegarSlideApresentacao(delta) {
+  selecionarSlideApresentacao(activeSlideIdx + delta, { scrollThumb: true });
+}
+
+export function handleApresentacaoKeydown(e) {
+  if (state.activeTab !== "apresentacao" || !state.hasProject) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (document.getElementById("ap-fs-overlay")) return false;
+  if (document.querySelector(".modal-backdrop.open")) return false;
+  const inlineEd = document.getElementById("inline-editor");
+  if (inlineEd && inlineEd.style.display === "block") return false;
+
+  const ae = document.activeElement;
+  if (ae) {
+    const tag = ae.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT" || Boolean(ae.isContentEditable)) return false;
+    if (tag === "INPUT") {
+      const tp = String(ae.type || "text").toLowerCase();
+      if (!["checkbox", "radio", "button", "submit"].includes(tp)) return false;
+    }
+  }
+
+  if (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "PageDown") {
+    e.preventDefault();
+    navegarSlideApresentacao(1);
+    return true;
+  }
+  if (e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "PageUp") {
+    e.preventDefault();
+    navegarSlideApresentacao(-1);
+    return true;
+  }
+  if (e.key === "Home") {
+    e.preventDefault();
+    selecionarSlideApresentacao(0);
+    return true;
+  }
+  if (e.key === "End") {
+    e.preventDefault();
+    selecionarSlideApresentacao((state.projeto.apresentacao?.paginas?.length || 1) - 1);
+    return true;
+  }
+  return false;
 }
 
 function touchAp() {
@@ -373,32 +453,33 @@ function renderSlideIntoSvg(svg, slide, { interactive = true, idPrefix = "" } = 
   // Defs: pattern de marca d'água diagonal e clips de imagem
   const defs = elSvg("defs");
   const wmPatId = `${idPrefix}ap-wm-pattern`;
-  if (slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
+  const useCanvaDfBg = deveUsarFundoCanvaDf(slide, tema);
+  if (!useCanvaDfBg && slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
     const wmTxt = String(tema.marcaDaguaTexto || "DF Móveis Planejados");
     const wmOp = Number(tema.marcaDaguaOpacidade ?? 0.14);
     const pat = elSvg("pattern", {
       id: wmPatId,
-      width: 520,
-      height: 190,
+      width: 390,
+      height: 155,
       patternUnits: "userSpaceOnUse",
-      patternTransform: "rotate(-24)"
+      patternTransform: "rotate(-45)"
     });
     const t1 = elSvg("text", {
-      x: 20, y: 80,
+      x: 16, y: 58,
       fill: "#FFFFFF",
       opacity: wmOp,
-      "font-family": "Arial, sans-serif",
-      "font-size": 34,
-      "font-weight": 700
+      "font-family": 'Georgia, "Times New Roman", serif',
+      "font-size": 28,
+      "font-weight": 400
     });
     t1.textContent = wmTxt;
     const t2 = elSvg("text", {
-      x: 280, y: 170,
+      x: 210, y: 135,
       fill: "#FFFFFF",
       opacity: wmOp,
-      "font-family": "Arial, sans-serif",
-      "font-size": 34,
-      "font-weight": 700
+      "font-family": 'Georgia, "Times New Roman", serif',
+      "font-size": 28,
+      "font-weight": 400
     });
     t2.textContent = wmTxt;
     pat.appendChild(t1);
@@ -413,7 +494,14 @@ function renderSlideIntoSvg(svg, slide, { interactive = true, idPrefix = "" } = 
     fill: slide.fundoCor || tema.corFundo || "#545454"
   }));
 
-  if (slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
+  if (useCanvaDfBg) {
+    svg.appendChild(elSvg("image", {
+      href: CANVA_DF_BG_URL,
+      x: 0, y: 0, width: AP_W, height: AP_H,
+      preserveAspectRatio: "xMidYMid slice",
+      "pointer-events": "none"
+    }));
+  } else if (slide.marcaDagua && tema.marcaDaguaAtiva !== false) {
     svg.appendChild(elSvg("rect", {
       x: 0, y: 0, width: AP_W, height: AP_H,
       fill: `url(#${wmPatId})`,
@@ -676,11 +764,11 @@ function abrirTelaCheiaApresentacao() {
       e.preventDefault();
       e.stopPropagation();
       close();
-    } else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+    } else if (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
       go(1);
-    } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "PageUp") {
       e.preventDefault();
       e.stopPropagation();
       go(-1);
@@ -767,12 +855,7 @@ function renderSlidesList() {
   box.querySelectorAll(".ap-slide-card").forEach(card => {
     card.addEventListener("click", (e) => {
       if (e.target && e.target.closest("input, button")) return;
-      activeSlideIdx = Number(card.dataset.idx);
-      selectedBlockId = null;
-      renderSlidesList();
-      renderStageAp();
-      renderBlockProps();
-      syncSlideToolbarInputs();
+      selecionarSlideApresentacao(Number(card.dataset.idx), { scrollThumb: false });
     });
   });
   box.querySelectorAll(".ap-slide-chk").forEach(chk => {
@@ -1103,7 +1186,7 @@ export async function renderApresentacao() {
         <!-- Coluna esquerda: slides e importação -->
         <aside class="ap-slides-card">
           <div class="ap-slides-head">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;" title="Use as setas ↑ ↓ do teclado para passar os slides">
               <span class="sidebar-top-title">Slides (16:9)</span>
               <span class="sel-count" id="ap-slides-count">0 / 0</span>
             </div>

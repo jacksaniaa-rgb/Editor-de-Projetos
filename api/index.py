@@ -183,6 +183,8 @@ class handler(BaseHTTPRequestHandler):
                     ctype = "image/svg+xml"
                 elif suffix == ".png":
                     ctype = "image/png"
+                elif suffix in (".jpg", ".jpeg"):
+                    ctype = "image/jpeg"
                 elif suffix == ".webmanifest":
                     ctype = "application/manifest+json; charset=utf-8"
                 else:

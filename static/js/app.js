@@ -13,7 +13,7 @@ import {
   updateUndoButtons, renderInspector, showToast, openConfirmModal, handlePdfProgress
 } from "./ui.js";
 import { initDocumentos, ensureDocStructures, renderOrcamento, renderContrato, setActiveTab } from "./documentos.js";
-import { renderApresentacao, resetApresentacaoCache } from "./apresentacao.js";
+import { renderApresentacao, resetApresentacaoCache, handleApresentacaoKeydown } from "./apresentacao.js";
 import {
   abrirClienteNoEditor,
   abrirModalImportarPromob,
@@ -270,6 +270,9 @@ function wireKeyboardShortcuts() {
       salvarProjeto();
       return;
     }
+
+    // Atalhos de navegação por setas na aba Apresentação
+    if (state.activeTab === "apresentacao" && handleApresentacaoKeydown(e)) return;
 
     // Nunca interceptar atalhos nativos dentro de campos de texto ou fora da aba Detalhamento
     if (editingText || state.activeTab !== "detalhamento") return;
