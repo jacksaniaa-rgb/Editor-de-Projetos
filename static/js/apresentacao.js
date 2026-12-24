@@ -58,12 +58,296 @@ let activeSlideIdx = 0;
 let selectedBlockId = null;
 let apDrag = null;
 let rendersPastasCache = null;
+const _brokenImgSrcs = new Set();
+let _apImporting = false;
 
 export function resetApresentacaoCache() {
   rendersPastasCache = null;
   activeSlideIdx = 0;
   selectedBlockId = null;
   apDrag = null;
+  _brokenImgSrcs.clear();
+  _apImporting = false;
+}
+
+function getMainImageBlock(pg) {
+  const blocos = pg?.blocos || [];
+  return blocos.find(b => b.tipo === "imagem" && b.papel === "render_principal")
+    || blocos.find(b => b.tipo === "imagem")
+    || null;
+}
+
+function slideTemErroOuVazio(pg) {
+  if (!pg || pg.modelo !== "ambiente") return false;
+  const imgBl = getMainImageBlock(pg);
+  if (!imgBl || !imgBl.src) return true;
+  const src = String(imgBl.src).trim();
+  if (state.cloudMode && isLocalPendingSrc(src)) return true;
+  if (_brokenImgSrcs.has(src)) return true;
+  if (src.startsWith("storage://") && !resolveThumbUrl(src)) return true;
+  return false;
+}
+
+function countBrokenSlidesAp() {
+  const pags = state.projeto?.apresentacao?.paginas || [];
+  return pags.filter(p => slideTemErroOuVazio(p)).length;
+}
+
+function countUncheckedSlidesAp() {
+  const pags = state.projeto?.apresentacao?.paginas || [];
+  return pags.filter(p => p.incluirNoPdf === false).length;
+}
+
+function setUploadProgress(visible, text = "", pct = 0) {
+  const box = document.getElementById("ap-upload-progress");
+  if (!box) return;
+  if (!visible) {
+    box.style.display = "none";
+    box.innerHTML = "";
+    return;
+  }
+  const safePct = Math.max(0, Math.min(100, Math.round(pct)));
+  box.style.display = "flex";
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;gap:6px;">
+      <span>${escapeHtml(text)}</span>
+      <span>${safePct}%</span>
+    </div>
+    <div class="ap-upload-bar-track"><div class="ap-upload-bar-fill" style="width:${safePct}%;"></div></div>`;
+}
+
+function perguntarModoImportacaoImagens(qtdArquivos, qtdAtuais, qtdErros) {
+  if (qtdAtuais <= 0) return Promise.resolve("substituir");
+  document.getElementById("modal-ap-import-mode")?.remove();
+
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.id = "modal-ap-import-mode";
+    backdrop.className = "modal-backdrop open";
+    const errTxt = qtdErros > 0 ? ` (<b>${qtdErros} com erro</b>)` : "";
+    backdrop.innerHTML = `
+      <div class="modal-card" style="max-width:460px;">
+        <div class="modal-head">
+          <h3>Importar ${qtdArquivos} imagem(ns)</h3>
+          <button type="button" class="btn-icon-plain" id="ap-imp-x" aria-label="Fechar">${iconSvg("x")}</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+          <p style="margin:0;font-size:13.5px;line-height:1.5;color:var(--text);">
+            Você já tem <b>${qtdAtuais} slide(s) de ambiente</b>${errTxt} nesta apresentação. O que deseja fazer?
+          </p>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-primary" id="ap-imp-replace" style="justify-content:center;">Substituir os slides atuais</button>
+            <span style="font-size:11.5px;color:var(--text-muted);text-align:center;">Remove os slides de ambiente antigos (incluindo os com erro) e mantém Capa e Encerramento.</span>
+            <button type="button" class="btn-outline" id="ap-imp-append" style="justify-content:center;margin-top:4px;">Adicionar ao final</button>
+            <span style="font-size:11.5px;color:var(--text-muted);text-align:center;">Mantém os slides que já existem e coloca as novas fotos antes do Encerramento.</span>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn-outline btn-sm" id="ap-imp-cancel">Cancelar</button>
+        </div>
+      </div>`;
+    document.body.appendChild(backdrop);
+
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); finish(null); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) finish(null); });
+    backdrop.querySelector("#ap-imp-x")?.addEventListener("click", () => finish(null));
+    backdrop.querySelector("#ap-imp-cancel")?.addEventListener("click", () => finish(null));
+    backdrop.querySelector("#ap-imp-replace")?.addEventListener("click", () => finish("substituir"));
+    backdrop.querySelector("#ap-imp-append")?.addEventListener("click", () => finish("adicionar"));
+  });
+}
+
+async function executarImportacaoArquivosAp(files, modo) {
+  if (_apImporting || !files?.length) return;
+  _apImporting = true;
+  const btnImport = document.getElementById("ap-import-imgs");
+  const btnSync = document.getElementById("ap-btn-sync-cloud-imgs");
+  if (btnImport) btnImport.disabled = true;
+  if (btnSync) btnSync.disabled = true;
+
+  try {
+    ensureApresentacaoStructure();
+    const ap = state.projeto.apresentacao;
+    const total = files.length;
+    let concluido = 0;
+    const results = new Array(total).fill(null);
+    const falhas = [];
+    setUploadProgress(true, `Preparando ${total} foto(s)...`, 0);
+
+    const CONCURRENCY = 3;
+    for (let start = 0; start < total; start += CONCURRENCY) {
+      const batch = [];
+      for (let i = start; i < Math.min(total, start + CONCURRENCY); i++) {
+        batch.push((async (idx) => {
+          const f = files[idx];
+          try {
+            const asset = await uploadOrInlineAsset(f);
+            if (asset?.src) {
+              results[idx] = { file: f, asset };
+            } else {
+              falhas.push(f.name);
+            }
+          } catch {
+            falhas.push(f.name);
+          } finally {
+            concluido += 1;
+            setUploadProgress(true, `Enviando ${concluido} de ${total}...`, (concluido / total) * 100);
+          }
+        })(i));
+      }
+      await Promise.all(batch);
+    }
+
+    const okList = results.filter(Boolean);
+    if (!okList.length) {
+      emit("toast", { msg: "Nenhuma foto conseguiu ser enviada. Confira sua internet e tente novamente.", type: "err" });
+      return;
+    }
+
+    const novosSlides = okList.map(({ file, asset }) => {
+      const rot = limparRotuloArquivo(file.name);
+      return criarSlideAmbiente(rot, asset.src, file.name.replace(/\.[^.]+$/, ""));
+    });
+
+    if (state.cloudMode) {
+      await cloudPreloadSignedUrls(state.projeto, { novos: okList.map(x => x.asset.src) });
+    }
+
+    let firstNewIdx = 0;
+    if (modo === "substituir") {
+      const capas = ap.paginas.filter(p => p.modelo === "capa");
+      const encs = ap.paginas.filter(p => p.modelo === "encerramento");
+      const heroPick = okList.find(x => /sala/i.test(x.file.name)) || okList[0];
+      if (!capas.length) {
+        capas.push(criarSlideCapa(heroPick?.asset?.src || ""));
+      } else if (heroPick?.asset?.src) {
+        capas.forEach(c => {
+          const hb = (c.blocos || []).find(b => b.tipo === "imagem" && b.papel === "hero_fundo");
+          if (hb) hb.src = heroPick.asset.src;
+        });
+      }
+      if (!encs.length) encs.push(criarSlideEncerramento());
+      ap.paginas = [...capas, ...novosSlides, ...encs];
+      firstNewIdx = capas.length;
+      _brokenImgSrcs.clear();
+    } else {
+      const encIdx = ap.paginas.findIndex(p => p.modelo === "encerramento");
+      const insPos = encIdx >= 0 ? encIdx : ap.paginas.length;
+      ap.paginas.splice(insPos, 0, ...novosSlides);
+      firstNewIdx = insPos;
+    }
+
+    selectedBlockId = null;
+    activeSlideIdx = firstNewIdx;
+    touchAp();
+    renderApresentacao();
+    selecionarSlideApresentacao(firstNewIdx, { scrollThumb: true });
+
+    const verbo = modo === "substituir" ? "substituída(s)" : "adicionada(s)";
+    if (falhas.length) {
+      emit("toast", {
+        msg: `${okList.length} foto(s) ${verbo}. ${falhas.length} não enviou: ${falhas.slice(0, 3).join(", ")}${falhas.length > 3 ? "..." : ""}`,
+        type: "warn"
+      });
+    } else {
+      emit("toast", {
+        msg: `${okList.length} imagem(ns) ${verbo} com sucesso!`,
+        type: "ok"
+      });
+    }
+  } finally {
+    setUploadProgress(false);
+    if (btnImport) btnImport.disabled = false;
+    if (btnSync) btnSync.disabled = false;
+    _apImporting = false;
+  }
+}
+
+function renderBulkCleanupBar() {
+  const bar = document.getElementById("ap-bulk-bar");
+  if (!bar) return;
+  const paginas = state.projeto.apresentacao?.paginas || [];
+  const errCount = countBrokenSlidesAp();
+  const uncheckedCount = countUncheckedSlidesAp();
+  const ambCount = paginas.filter(p => p.modelo === "ambiente").length;
+
+  const btns = [];
+  if (errCount > 0) {
+    btns.push(`<button type="button" class="btn-danger-outline btn-xs" id="ap-del-broken" title="Remove todos os slides com foto faltando ou com erro">${iconSvg("trash")}<span>Apagar com erro (${errCount})</span></button>`);
+  }
+  if (uncheckedCount > 0) {
+    btns.push(`<button type="button" class="btn-outline btn-xs" id="ap-del-unchecked" title="Remove todos os slides que estão desmarcados">Apagar desmarcados (${uncheckedCount})</button>`);
+  }
+  if (ambCount > 0 && errCount === 0) {
+    btns.push(`<button type="button" class="btn-outline btn-xs" id="ap-del-all-amb" title="Apaga todos os slides de ambiente (mantém Capa e Encerramento)">Limpar ambientes (${ambCount})</button>`);
+  }
+
+  if (!btns.length) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "flex";
+  bar.innerHTML = btns.join("");
+
+  const applyDelete = (predicate, toastMsg) => {
+    const kept = paginas.filter(p => !predicate(p));
+    if (!kept.length) {
+      emit("toast", { msg: "A apresentação precisa manter pelo menos 1 slide.", type: "warn" });
+      return;
+    }
+    const removed = paginas.length - kept.length;
+    state.projeto.apresentacao.paginas = kept;
+    if (activeSlideIdx >= kept.length) activeSlideIdx = Math.max(0, kept.length - 1);
+    selectedBlockId = null;
+    touchAp();
+    renderApresentacao();
+    emit("toast", { msg: toastMsg(removed), type: "ok" });
+  };
+
+  bar.querySelector("#ap-del-broken")?.addEventListener("click", () => {
+    const curErr = countBrokenSlidesAp();
+    if (!curErr) return;
+    emit("confirm", {
+      title: "Apagar slides com erro?",
+      msg: `Deseja remover de uma vez os ${curErr} slide(s) com foto quebrada ou faltando?`,
+      okLabel: "Apagar",
+      onOk: () => applyDelete(p => slideTemErroOuVazio(p), n => `${n} slide(s) com erro apagado(s)!`)
+    });
+  });
+
+  bar.querySelector("#ap-del-unchecked")?.addEventListener("click", () => {
+    const curUn = countUncheckedSlidesAp();
+    if (!curUn) return;
+    emit("confirm", {
+      title: "Apagar slides desmarcados?",
+      msg: `Deseja remover os ${curUn} slide(s) que estão desmarcados?`,
+      okLabel: "Apagar",
+      onOk: () => applyDelete(p => p.incluirNoPdf === false, n => `${n} slide(s) desmarcado(s) apagado(s)!`)
+    });
+  });
+
+  bar.querySelector("#ap-del-all-amb")?.addEventListener("click", () => {
+    const curAmb = (state.projeto.apresentacao?.paginas || []).filter(p => p.modelo === "ambiente").length;
+    if (!curAmb) return;
+    emit("confirm", {
+      title: "Limpar slides de ambiente?",
+      msg: `Deseja remover os ${curAmb} slide(s) de ambiente? A Capa e o Encerramento serão mantidos.`,
+      okLabel: "Limpar",
+      onOk: () => applyDelete(p => p.modelo === "ambiente", n => `${n} slide(s) de ambiente removido(s)!`)
+    });
+  });
 }
 
 function selecionarSlideApresentacao(idx, { scrollThumb = true } = {}) {
@@ -829,21 +1113,29 @@ function renderSlidesList() {
   box.innerHTML = paginas.map((p, idx) => {
     const active = idx === activeSlideIdx;
     const chk = p.incluirNoPdf !== false;
-    const imgBl = (p.blocos || []).find(b => b.tipo === "imagem" && b.src);
+    const imgBl = getMainImageBlock(p);
+    const isErr = slideTemErroOuVazio(p);
     const modelLbl = p.modelo === "capa" ? "Capa" : (p.modelo === "encerramento" ? "Encerramento" : "Ambiente");
-    const pillCls = p.modelo === "capa" ? "pill-ok" : (p.modelo === "encerramento" ? "pill-warn" : "");
+    const pillCls = isErr ? "pill-err" : (p.modelo === "capa" ? "pill-ok" : (p.modelo === "encerramento" ? "pill-warn" : ""));
+    const pillTxt = isErr ? "Erro" : modelLbl;
+    const thumbHtml = isErr
+      ? `<div class="ap-slide-err-box"><span>Foto com erro</span></div>`
+      : (imgBl?.src
+        ? `<img src="${escapeHtml(resolveThumbUrl(imgBl.src))}" data-src="${escapeHtml(imgBl.src)}" loading="lazy" alt="">`
+        : `<span class="ap-slide-placeholder">${escapeHtml(p.titulo || modelLbl)}</span>`);
     return `
-      <div class="ap-slide-card ${active ? "active" : ""} ${chk ? "" : "unchecked"}" data-idx="${idx}">
+      <div class="ap-slide-card ${active ? "active" : ""} ${chk ? "" : "unchecked"} ${isErr ? "has-error" : ""}" data-idx="${idx}">
         <div class="ap-slide-top">
           <input type="checkbox" class="ap-slide-chk" data-idx="${idx}" ${chk ? "checked" : ""} title="Incluir este slide na exportação">
           <span class="thumb-num">${String(idx + 1).padStart(2, "0")}</span>
           <span class="thumb-title">${escapeHtml(p.titulo || modelLbl)}</span>
-          <span class="pill-tag ${pillCls}">${modelLbl}</span>
+          <span class="pill-tag ${pillCls}">${pillTxt}</span>
         </div>
         <div class="ap-slide-thumb" style="background:${escapeHtml(p.fundoCor || "#545454")};">
-          ${imgBl ? `<img src="${escapeHtml(resolveThumbUrl(imgBl.src))}" loading="lazy" alt="">` : `<span class="ap-slide-placeholder">${escapeHtml(p.titulo || modelLbl)}</span>`}
+          ${thumbHtml}
         </div>
         <div class="ap-slide-actions">
+          ${p.modelo === "ambiente" ? `<button type="button" class="btn-outline btn-xs ap-swap-slide" data-idx="${idx}" title="Trocar foto deste slide">${iconSvg("image")}</button>` : ""}
           <button type="button" class="btn-outline btn-xs ap-mv-up" data-idx="${idx}" ${idx === 0 ? "disabled" : ""} title="Subir">${iconSvg("arrowUp")}</button>
           <button type="button" class="btn-outline btn-xs ap-mv-dn" data-idx="${idx}" ${idx === paginas.length - 1 ? "disabled" : ""} title="Descer">${iconSvg("arrowDown")}</button>
           <button type="button" class="btn-outline btn-xs ap-dup-slide" data-idx="${idx}" title="Duplicar slide">${iconSvg("copy")}</button>
@@ -851,6 +1143,34 @@ function renderSlidesList() {
         </div>
       </div>`;
   }).join("");
+
+  box.querySelectorAll(".ap-slide-thumb img").forEach(im => {
+    im.addEventListener("error", () => {
+      const badSrc = im.dataset.src || "";
+      if (badSrc) _brokenImgSrcs.add(badSrc);
+      const card = im.closest(".ap-slide-card");
+      if (card) card.classList.add("has-error");
+      const pill = card?.querySelector(".pill-tag");
+      if (pill) { pill.className = "pill-tag pill-err"; pill.textContent = "Erro"; }
+      const thumb = im.parentElement;
+      if (thumb) thumb.innerHTML = `<div class="ap-slide-err-box"><span>Foto com erro</span></div>`;
+      renderBulkCleanupBar();
+    }, { once: true });
+  });
+
+  box.querySelectorAll(".ap-swap-slide").forEach(b => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const i = Number(b.dataset.idx);
+      selecionarSlideApresentacao(i, { scrollThumb: false });
+      const slide = state.projeto.apresentacao?.paginas?.[i];
+      const imgBl = getMainImageBlock(slide);
+      if (imgBl) selectedBlockId = imgBl.id;
+      document.getElementById("file-ap-swap")?.click();
+    });
+  });
+
+  renderBulkCleanupBar();
 
   box.querySelectorAll(".ap-slide-card").forEach(card => {
     card.addEventListener("click", (e) => {
@@ -1200,6 +1520,8 @@ export async function renderApresentacao() {
               <button type="button" class="btn-outline btn-xs" id="ap-sel-all">Todas</button>
               <button type="button" class="btn-outline btn-xs" id="ap-sel-none">Nenhuma</button>
             </div>
+            <div id="ap-upload-progress" class="ap-upload-progress" style="display:none;"></div>
+            <div id="ap-bulk-bar" class="ap-bulk-bar" style="display:none;"></div>
             ${state.cloudMode && countPendingCloudImagesAp() > 0 ? `
             <div style="display:flex;">
               <button type="button" class="btn-primary btn-xs" id="ap-btn-sync-cloud-imgs" style="width:100%;justify-content:center;" title="Selecione as imagens da pasta local (Ctrl+A) para vincular automaticamente aos slides pelo nome do arquivo">Carregar fotos do PC (${countPendingCloudImagesAp()})</button>
@@ -1475,7 +1797,12 @@ export async function renderApresentacao() {
       });
 
       if (!needed.size) {
-        emit("toast", { msg: "Nenhuma imagem selecionada corresponde aos nomes dos slides pendentes.", type: "warn" });
+        emit("confirm", {
+          title: "Nomes diferentes dos antigos",
+          msg: "Os nomes dessas fotos são diferentes dos slides antigos com erro. Deseja substituir todos os slides de ambiente por essas fotos?",
+          okLabel: "Substituir slides",
+          onOk: () => executarImportacaoArquivosAp(files, "substituir")
+        });
         return;
       }
 
@@ -1628,24 +1955,21 @@ export async function renderApresentacao() {
     emit("toast", { msg: "Cores do tema aplicadas aos slides de ambiente.", type: "ok" });
   });
 
-  // Upload múltiplo de imagens para novos slides
+  // Upload múltiplo de imagens para novos slides (com escolha Substituir / Adicionar + barra de progresso)
   const fMulti = document.getElementById("file-ap-imgs");
   if (fMulti && !fMulti.dataset.boundAp) {
     fMulti.dataset.boundAp = "1";
     fMulti.addEventListener("change", async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = "";
-      if (!files.length) return;
-      for (const f of files) {
-        const asset = await uploadOrInlineAsset(f);
-        const rot = limparRotuloArquivo(f.name);
-        const novo = criarSlideAmbiente(rot, asset.src, f.name.replace(/\.[^.]+$/, ""));
-        const insPos = Math.max(0, state.projeto.apresentacao.paginas.length - 1);
-        state.projeto.apresentacao.paginas.splice(insPos, 0, novo);
-        activeSlideIdx = insPos;
-      }
-      touchAp(); renderSlidesList(); renderStageAp(); renderBlockProps(); syncSlideToolbarInputs();
-      emit("toast", { msg: `${files.length} imagem(ns) adicionada(s) à apresentação.`, type: "ok" });
+      if (!files.length || _apImporting) return;
+      ensureApresentacaoStructure();
+      const pags = state.projeto.apresentacao?.paginas || [];
+      const ambCount = pags.filter(p => p.modelo === "ambiente").length;
+      const errCount = countBrokenSlidesAp();
+      const modo = await perguntarModoImportacaoImagens(files.length, ambCount, errCount);
+      if (!modo) return;
+      await executarImportacaoArquivosAp(files, modo);
     });
   }
 
@@ -1658,13 +1982,18 @@ export async function renderApresentacao() {
       e.target.value = "";
       if (!file) return;
       const slide = getActiveSlide();
-      const bl = getSelectedBlock(slide) || (slide?.blocos || []).find(b => b.tipo === "imagem");
+      const bl = getSelectedBlock(slide) || getMainImageBlock(slide);
       if (!bl) return;
-      const asset = await uploadOrInlineAsset(file);
-      bl.src = asset.src;
-      selectedBlockId = bl.id;
-      touchAp(); renderStageAp(); renderSlidesList(); renderBlockProps();
-      emit("toast", { msg: "Imagem do bloco atualizada.", type: "ok" });
+      try {
+        const asset = await uploadOrInlineAsset(file);
+        if (bl.src) _brokenImgSrcs.delete(bl.src);
+        bl.src = asset.src;
+        selectedBlockId = bl.id;
+        touchAp(); renderStageAp(); renderSlidesList(); renderBlockProps();
+        emit("toast", { msg: "Imagem do bloco atualizada.", type: "ok" });
+      } catch (err) {
+        emit("toast", { msg: "Não foi possível enviar essa imagem: " + (err?.message || err), type: "err" });
+      }
     });
   }
 

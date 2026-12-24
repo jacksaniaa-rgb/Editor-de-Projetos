@@ -4821,6 +4821,68 @@ button.emp-tag:hover { filter: brightness(0.96); }
   gap: 6px;
 }
 
+.ap-slide-card.has-error {
+  border-color: #DC2626;
+  background: rgba(220, 38, 38, 0.06);
+}
+.ap-slide-err-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(185, 28, 28, 0.16);
+  color: #FCA5A5;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  padding: 6px;
+}
+.ap-slide-err-box span {
+  background: rgba(127, 29, 29, 0.85);
+  color: #FFFFFF;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.ap-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 2px;
+}
+.ap-bulk-bar .btn-danger-outline {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.ap-upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ap-upload-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.ap-upload-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }
 @media print {

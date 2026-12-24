@@ -404,22 +404,36 @@ export async function cloudUploadFile(projectId, file) {
   const unique = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const objPath = `${folder}/${unique}_${safeStorageName(file.name)}`;
   const encodedPath = objPath.split("/").map(encodeURIComponent).join("/");
+  const url = `${_url}/storage/v1/object/${STORAGE_BUCKET}/${encodedPath}`;
 
-  const resp = await fetch(`${_url}/storage/v1/object/${STORAGE_BUCKET}/${encodedPath}`, {
-    method: "POST",
-    headers: headers({
-      "Content-Type": file.type || "application/octet-stream",
-      "x-upsert": "true"
-    }),
-    body: file
-  });
-  if (!resp.ok) {
-    const errTxt = await resp.text().catch(() => "");
-    throw new Error(`Falha ao enviar imagem: ${errTxt || resp.status}`);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: headers({
+          "Content-Type": file.type || "application/octet-stream",
+          "x-upsert": "true"
+        }),
+        body: file
+      });
+      if (resp.ok) {
+        const ref = `storage://${objPath}`;
+        await cloudPreloadSignedUrls([ref]);
+        return ref;
+      }
+      const errTxt = await resp.text().catch(() => "");
+      const retryable = resp.status >= 500 || resp.status === 429;
+      lastErr = new Error(`Falha ao enviar imagem: ${errTxt || resp.status}`);
+      if (!retryable || attempt === 1) throw lastErr;
+      await new Promise(r => setTimeout(r, 800));
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 1) throw lastErr;
+      await new Promise(r => setTimeout(r, 800));
+    }
   }
-  const ref = `storage://${objPath}`;
-  await cloudPreloadSignedUrls([ref]);
-  return ref;
+  throw lastErr || new Error("Falha ao enviar imagem.");
 }
 
 function collectStorageRefs(val, outSet) {
@@ -451,24 +465,28 @@ export async function cloudPreloadSignedUrls(...roots) {
   }
   if (!missing.length) return;
   await ensureFreshToken();
-  try {
-    const resp = await fetch(`${_url}/storage/v1/object/sign/${STORAGE_BUCKET}`, {
-      method: "POST",
-      headers: headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ expiresIn: 3600, paths: missing })
-    });
-    if (!resp.ok) return;
-    const rows = await resp.json();
-    if (!Array.isArray(rows)) return;
-    for (const row of rows) {
-      if (row.path && row.signedURL) {
-        const fullUrl = row.signedURL.startsWith("http")
-          ? row.signedURL
-          : `${_url}/storage/v1${row.signedURL.startsWith("/") ? "" : "/"}${row.signedURL}`;
-        _signedCache.set(row.path, { url: fullUrl, exp: nowSec + 3600 });
+  const CHUNK_SIZE = 40;
+  for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
+    const chunk = missing.slice(i, i + CHUNK_SIZE);
+    try {
+      const resp = await fetch(`${_url}/storage/v1/object/sign/${STORAGE_BUCKET}`, {
+        method: "POST",
+        headers: headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ expiresIn: 3600, paths: chunk })
+      });
+      if (!resp.ok) continue;
+      const rows = await resp.json();
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (row.path && row.signedURL) {
+          const fullUrl = row.signedURL.startsWith("http")
+            ? row.signedURL
+            : `${_url}/storage/v1${row.signedURL.startsWith("/") ? "" : "/"}${row.signedURL}`;
+          _signedCache.set(row.path, { url: fullUrl, exp: nowSec + 3600 });
+        }
       }
-    }
-  } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  }
 }
 
 export function cloudResolveStorageUrl(src) {

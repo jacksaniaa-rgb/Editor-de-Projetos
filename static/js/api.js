@@ -386,17 +386,49 @@ export function getImageDims(dataUrl) {
   });
 }
 
-export async function uploadOrInlineAsset(file) {
-  if (state.cloudMode) {
+async function compressImageForCloud(file, maxSide = 2400, maxBytes = 2500000) {
+  try {
     const dataUrl = await readFileAsDataUrl(file);
     const dims = await getImageDims(dataUrl);
-    try {
-      const ref = await cloudUploadFile(state.cloudProjectId || "geral", file);
-      return { src: ref, w: dims.w, h: dims.h };
-    } catch (err) {
-      emit("toast", { msg: "Falha no upload para a nuvem: " + err.message, type: "err" });
-      return { src: dataUrl, w: dims.w, h: dims.h };
+    const mime = String(file.type || "").toLowerCase();
+    const isRaster = /image\/(jpeg|jpg|png|webp)/.test(mime) || /\.(jpe?g|png|webp)$/i.test(file.name || "");
+    const tooLarge = (file.size || 0) > maxBytes || Math.max(dims.w || 0, dims.h || 0) > maxSide;
+    if (!isRaster || !tooLarge || !dims.w || !dims.h) {
+      return { file, w: dims.w, h: dims.h };
     }
+    const scale = Math.min(1, maxSide / Math.max(dims.w, dims.h));
+    const tw = Math.max(1, Math.round(dims.w * scale));
+    const th = Math.max(1, Math.round(dims.h * scale));
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = reject;
+      im.src = dataUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, tw, th);
+    ctx.drawImage(img, 0, 0, tw, th);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.90));
+    if (!blob || blob.size >= (file.size || Infinity)) {
+      return { file, w: dims.w, h: dims.h };
+    }
+    const baseName = String(file.name || "imagem").replace(/\.[^.]+$/, "");
+    const newFile = new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+    return { file: newFile, w: tw, h: th };
+  } catch {
+    return { file, w: 0, h: 0 };
+  }
+}
+
+export async function uploadOrInlineAsset(file) {
+  if (state.cloudMode) {
+    const opt = await compressImageForCloud(file);
+    const ref = await cloudUploadFile(state.cloudProjectId || "geral", opt.file);
+    return { src: ref, w: opt.w, h: opt.h };
   }
   const dataUrl = await readFileAsDataUrl(file);
   if (state.serverMode) {
