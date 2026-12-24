@@ -3514,16 +3514,13 @@ function updateOrcPreview() {
       <tbody>
         ${rowsHtml || `<tr><td colspan="2" class="paper-center">Sem itens lançados</td></tr>`}
         <tr class="paper-tint">
-          <td class="paper-bold paper-num">TOTAL</td>
+          <td class="paper-bold"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span class="paper-italic" style="font-weight:400;color:#484A50;">Orçamento válido por ${escapeHtml(String(orc.validadeDias || 7))} dias.</span><span>TOTAL</span></div></td>
           <td class="paper-num paper-bold">${formatarBRL(total)}</td>
         </tr>
       </tbody>
     </table>
     ${fpHtml}
-    <div class="paper-obs-box">
-      <div class="paper-bold paper-italic">Obs: Orçamento válido por ${escapeHtml(String(orc.validadeDias || 7))} dias.</div>
-      ${obsHtml ? `<div class="paper-bold" style="margin-top:4px;">Obs:</div><div>${obsHtml}</div>` : ""}
-    </div>`;
+    ${obsHtml ? `<div class="paper-obs-box"><div class="paper-bold" style="margin-bottom:4px;">Observações:</div><div>${obsHtml}</div></div>` : ""}`;
 }
 
 // =============================================================================

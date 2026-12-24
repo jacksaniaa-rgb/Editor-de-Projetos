@@ -975,11 +975,16 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
         cur_row += 1
 
     last_item_row = cur_row - 1
-    # Linha TOTAL
+    # Linha TOTAL (com validade à esquerda na col. A e TOTAL em B:C)
     ws.row_dimensions[cur_row].height = 24
-    c_tot_lbl = ws.cell(cur_row, 1, "TOTAL")
+    c_val_lbl = ws.cell(cur_row, 1, f"Orçamento válido por {validade} dias.")
+    c_val_lbl.font = XLFont(name="Calibri", size=10, italic=True, color="484A50")
+    c_val_lbl.alignment = Alignment(horizontal="left", vertical="center")
+
+    ws.merge_cells(start_row=cur_row, start_column=2, end_row=cur_row, end_column=3)
+    c_tot_lbl = ws.cell(cur_row, 2, "TOTAL")
     c_tot_lbl.font = XLFont(name="Calibri", size=11, bold=True)
-    c_tot_lbl.alignment = Alignment(horizontal="left", vertical="center")
+    c_tot_lbl.alignment = Alignment(horizontal="right", vertical="center")
 
     c_tot_val = ws.cell(cur_row, 4)
     if last_item_row >= start_row:
@@ -1053,17 +1058,8 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
         ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
         cur_row += 1
 
-    # Obs validade
-    ws.row_dimensions[cur_row].height = 22
-    c_val = ws.cell(cur_row, 1, f"Obs: Orçamento válido por {validade} dias.")
-    c_val.font = XLFont(name="Calibri", size=10, bold=True, italic=True)
-    cur_row += 1
-
-    ws.row_dimensions[cur_row].height = 20
-    c_obs_h = ws.cell(cur_row, 1, "Obs:")
-    c_obs_h.font = XLFont(name="Calibri", size=10, bold=True)
-    cur_row += 1
-
+    # Observações
+    obs_ativas = []
     for obs in obs_itens:
         if isinstance(obs, dict):
             if not obs.get("ativo", True):
@@ -1071,15 +1067,23 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
             txt = (obs.get("texto") or "").strip()
         else:
             txt = str(obs).strip()
-        if not txt:
-            continue
-        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
-        c_o = ws.cell(cur_row, 1, f" - {txt}")
-        c_o.font = XLFont(name="Calibri", size=10)
-        c_o.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        n_l = max(1, (len(txt) + 88) // 90)
-        ws.row_dimensions[cur_row].height = max(18, n_l * 14.5 + 3)
+        if txt:
+            obs_ativas.append(txt)
+
+    if obs_ativas:
+        ws.row_dimensions[cur_row].height = 20
+        c_obs_h = ws.cell(cur_row, 1, "Observações:")
+        c_obs_h.font = XLFont(name="Calibri", size=10, bold=True)
         cur_row += 1
+
+        for txt in obs_ativas:
+            ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+            c_o = ws.cell(cur_row, 1, f" - {txt}")
+            c_o.font = XLFont(name="Calibri", size=10)
+            c_o.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            n_l = max(1, (len(txt) + 88) // 90)
+            ws.row_dimensions[cur_row].height = max(18, n_l * 14.5 + 3)
+            cur_row += 1
 
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
@@ -1201,12 +1205,22 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
         _draw_wrapped_lines(page, ML + col1_w + pad_x, vy_val, [[(val_txt, f_reg)]], fs_body, lh_body, align="right", box_w=col2_w - pad_x * 2)
         y += rh
 
-    # Linha TOTAL (alinhada à direita próxima ao valor, com fundo suave)
+    # Linha TOTAL (validade à esquerda, TOTAL alinhado à direita próximo ao valor, fundo suave)
     tot_rh = 24.0
     if y + tot_rh > usable_bottom:
         start_continuation_page(repeat_table_header=False)
     draw_row_borders(page, y, tot_rh, [ML, ML + col1_w, ML + CW], fill=tint_bg)
     vy_tot = y + (tot_rh - lh_hdr) / 2.0
+    vy_val_txt = y + (tot_rh - lh_body) / 2.0
+    _draw_wrapped_lines(
+        page,
+        ML + pad_x,
+        vy_val_txt,
+        [[(f"Orçamento válido por {validade} dias.", f_ita)]],
+        fs_body,
+        lh_body,
+        color=(72 / 255.0, 74 / 255.0, 80 / 255.0),
+    )
     _draw_wrapped_lines(page, ML + pad_x, vy_tot, [[("TOTAL", f_bld)]], fs_hdr, lh_hdr, align="right", box_w=col1_w - pad_x * 2)
     _draw_wrapped_lines(page, ML + col1_w + pad_x, vy_tot, [[(formatar_brl(total_soma), f_bld)]], fs_hdr, lh_hdr, align="right", box_w=col2_w - pad_x * 2)
     y += tot_rh + 8.0
@@ -1253,48 +1267,43 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
             continue
         obs_wrapped.append(_wrap_tokens(_tokenize_plain(f"- {txt}", f_reg), CW - 16.0, fs_body))
 
-    obs_inner_h = 14.0 + (4.0 + 13.5 + 2.0 + sum(len(lns) * lh_body + 2.0 for lns in obs_wrapped) if obs_wrapped else 0.0)
-    obs_box_h = 8.0 + obs_inner_h + 8.0
-    max_cont_body = usable_bottom - (MT + 24.0)
+    if obs_wrapped:
+        obs_inner_h = lh_hdr + 4.0 + sum(len(lns) * lh_body + 2.0 for lns in obs_wrapped)
+        obs_box_h = 8.0 + obs_inner_h + 8.0
+        max_cont_body = usable_bottom - (MT + 24.0)
 
-    if y + obs_box_h > usable_bottom and obs_box_h <= max_cont_body:
-        start_continuation_page(repeat_table_header=False)
+        if y + obs_box_h > usable_bottom and obs_box_h <= max_cont_body:
+            start_continuation_page(repeat_table_header=False)
 
-    if obs_box_h <= max_cont_body or y + obs_box_h <= usable_bottom:
-        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + obs_box_h), color=gold_rgb, width=border_w)
-        oy = y + 8.0
-        _draw_wrapped_lines(page, ML + 8.0, oy, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], fs_body, lh_body)
-        oy += 14.0
-        if obs_wrapped:
-            oy += 4.0
-            _draw_wrapped_lines(page, ML + 8.0, oy, [[("Obs:", f_bld)]], fs_body, lh_body)
-            oy += 15.5
+        if obs_box_h <= max_cont_body or y + obs_box_h <= usable_bottom:
+            page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + obs_box_h), color=gold_rgb, width=border_w)
+            oy = y + 8.0
+            _draw_wrapped_lines(page, ML + 8.0, oy, [[("Observações:", f_bld)]], fs_hdr, lh_hdr)
+            oy += lh_hdr + 4.0
             for lns in obs_wrapped:
                 _draw_wrapped_lines(page, ML + 8.0, oy, lns, fs_body, lh_body)
                 oy += len(lns) * lh_body + 2.0
-        y += obs_box_h
-    else:
-        # Caso raro de lista de observações maior que uma folha inteira
-        box_y0 = y
-        if y + 40.0 > usable_bottom:
-            start_continuation_page(repeat_table_header=False)
+            y += obs_box_h
+        else:
+            # Caso raro de lista de observações maior que uma folha inteira
             box_y0 = y
-        oy = y + 8.0
-        _draw_wrapped_lines(page, ML + 8.0, oy, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], fs_body, lh_body)
-        oy += 18.0
-        _draw_wrapped_lines(page, ML + 8.0, oy, [[("Obs:", f_bld)]], fs_body, lh_body)
-        oy += 15.5
-        for lns in obs_wrapped:
-            oh = len(lns) * lh_body + 2.0
-            if oy + oh + 8.0 > usable_bottom:
-                page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 4.0), color=gold_rgb, width=border_w)
+            if y + 40.0 > usable_bottom:
                 start_continuation_page(repeat_table_header=False)
                 box_y0 = y
-                oy = y + 8.0
-            _draw_wrapped_lines(page, ML + 8.0, oy, lns, fs_body, lh_body)
-            oy += oh
-        page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 8.0), color=gold_rgb, width=border_w)
-        y = oy + 8.0
+            oy = y + 8.0
+            _draw_wrapped_lines(page, ML + 8.0, oy, [[("Observações:", f_bld)]], fs_hdr, lh_hdr)
+            oy += lh_hdr + 4.0
+            for lns in obs_wrapped:
+                oh = len(lns) * lh_body + 2.0
+                if oy + oh + 8.0 > usable_bottom:
+                    page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 4.0), color=gold_rgb, width=border_w)
+                    start_continuation_page(repeat_table_header=False)
+                    box_y0 = y
+                    oy = y + 8.0
+                _draw_wrapped_lines(page, ML + 8.0, oy, lns, fs_body, lh_body)
+                oy += oh
+            page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 8.0), color=gold_rgb, width=border_w)
+            y = oy + 8.0
 
     # Rodapé discreto quando houver mais de 1 página
     total_pages = len(doc)
