@@ -802,8 +802,52 @@ def _draw_wrapped_lines(
 
 
 # =============================================================================
-# ORÇAMENTO: .XLSX e .PDF
+# ORÇAMENTO: Formas de Pagamento + .XLSX e .PDF
 # =============================================================================
+
+def _calcular_formas_pagamento_orc(orc: dict[str, Any], total_soma: float) -> dict[str, Any] | None:
+    fp = orc.get("formasPagamento")
+    if not isinstance(fp, dict) or not fp.get("ativo"):
+        return None
+    opcoes = fp.get("opcoes") or []
+    linhas = []
+    tot = max(0.0, float(total_soma or 0.0))
+    for op in opcoes:
+        if not isinstance(op, dict) or not op.get("ativo", True):
+            continue
+        is_avista = (str(op.get("tipo") or "parcelado").lower() == "avista")
+        try:
+            d1 = max(0.0, min(99.9, float(str(op.get("desc1") or 0).replace(",", "."))))
+        except Exception:
+            d1 = 0.0
+        try:
+            d2 = max(0.0, min(99.9, float(str(op.get("desc2") or 0).replace(",", "."))))
+        except Exception:
+            d2 = 0.0
+        try:
+            n_parc = 1 if is_avista else max(1, int(op.get("parcelas") or 1))
+        except Exception:
+            n_parc = 1
+        total_liq = round(tot * (1.0 - d1 / 100.0) * (1.0 - d2 / 100.0), 2)
+        val_exibido = total_liq if is_avista else round(total_liq / n_parc, 2)
+        label = "À vista:" if is_avista else f"{n_parc}X de:"
+        linhas.append({
+            "label": label,
+            "is_avista": is_avista,
+            "parcelas": n_parc,
+            "d1": d1,
+            "d2": d2,
+            "total_liq": total_liq,
+            "valor": val_exibido,
+        })
+    if not linhas:
+        return None
+    return {
+        "titulo": str(fp.get("titulo") or "Formas de pagamentos").strip() or "Formas de pagamentos",
+        "linhas": linhas,
+        "nota": str(fp.get("nota") or "").strip(),
+    }
+
 
 def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
     orc = projeto.get("orcamento") or {}
@@ -921,7 +965,67 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
     c_tot_val.alignment = Alignment(horizontal="right", vertical="center")
     for c in range(1, 5):
         ws.cell(cur_row, c).border = gold_border
+    tot_row = cur_row
+    total_soma_xl = sum(float(it.get("valor") or 0.0) for it in itens)
     cur_row += 1
+
+    # Bloco opcional: Formas de pagamentos (com fórmulas reais do Excel)
+    fp_data = _calcular_formas_pagamento_orc(orc, total_soma_xl)
+    if fp_data:
+        yellow_fill = PatternFill("solid", fgColor="FFC000")
+        ws.row_dimensions[cur_row].height = 10
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+        cur_row += 1
+
+        # Faixa amarela: título
+        ws.row_dimensions[cur_row].height = 22
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+        c_fp_t = ws.cell(cur_row, 1, fp_data["titulo"])
+        c_fp_t.font = XLFont(name="Calibri", size=11, bold=True)
+        c_fp_t.alignment = Alignment(horizontal="center", vertical="center")
+        for c in range(1, 5):
+            ws.cell(cur_row, c).fill = yellow_fill
+            ws.cell(cur_row, c).border = gold_border
+        cur_row += 1
+
+        for ln in fp_data["linhas"]:
+            ws.row_dimensions[cur_row].height = 21
+            ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=3)
+            c_lbl = ws.cell(cur_row, 1, ln["label"])
+            c_lbl.font = XLFont(name="Calibri", size=11, bold=True)
+            c_lbl.alignment = Alignment(horizontal="right", vertical="center")
+
+            c_val = ws.cell(cur_row, 4)
+            f1 = f"*(1-{ln['d1']/100.0:.6g})" if ln["d1"] > 0 else ""
+            f2 = f"*(1-{ln['d2']/100.0:.6g})" if ln["d2"] > 0 else ""
+            if ln["is_avista"]:
+                c_val.value = f"=ROUND(D{tot_row}{f1}{f2},2)"
+            elif not f1 and not f2:
+                c_val.value = f"=ROUND(D{tot_row}/{ln['parcelas']},2)"
+            else:
+                c_val.value = f"=ROUND((D{tot_row}{f1}{f2})/{ln['parcelas']},2)"
+            c_val.number_format = '"R$" * #,##0.00'
+            c_val.font = XLFont(name="Calibri", size=11, bold=True)
+            c_val.alignment = Alignment(horizontal="right", vertical="center")
+            for c in range(1, 5):
+                ws.cell(cur_row, c).border = gold_border
+            cur_row += 1
+
+        if fp_data["nota"]:
+            ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+            c_fp_n = ws.cell(cur_row, 1, fp_data["nota"])
+            c_fp_n.font = XLFont(name="Calibri", size=10.5, bold=True)
+            c_fp_n.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            n_l_fp = max(1, (len(fp_data["nota"]) + 82) // 84)
+            ws.row_dimensions[cur_row].height = max(22, n_l_fp * 15 + 6)
+            for c in range(1, 5):
+                ws.cell(cur_row, c).fill = yellow_fill
+                ws.cell(cur_row, c).border = gold_border
+            cur_row += 1
+
+        ws.row_dimensions[cur_row].height = 10
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=4)
+        cur_row += 1
 
     # Obs validade
     ws.row_dimensions[cur_row].height = 22
@@ -1048,6 +1152,38 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
     _draw_wrapped_lines(page, ML + pad_x, y + 6, [[("TOTAL", f_bld)]], 10.5, 13)
     _draw_wrapped_lines(page, ML + col1_w + pad_x, y + 6, [[(formatar_brl(total_soma), f_bld)]], 10.5, 13, align="right", box_w=col2_w - pad_x * 2)
     y += tot_rh + 8
+
+    # Bloco opcional: Formas de pagamentos (faixas amarelas #FFC000 fiéis ao modelo)
+    fp_data = _calcular_formas_pagamento_orc(orc, total_soma)
+    if fp_data:
+        yellow_rgb = (1.0, 0.753, 0.0)
+        gold_rgb = (0.941, 0.722, 0.094)
+        nota_lines = _wrap_tokens(_tokenize_plain(fp_data["nota"], f_bld), CW - 16, 9.2) if fp_data["nota"] else []
+        nota_h = max(20.0, len(nota_lines) * 12.2 + 8) if nota_lines else 0.0
+        est_h = 20.0 + len(fp_data["linhas"]) * 19.0 + nota_h + 10.0
+        if y + est_h > H - MB:
+            page = doc.new_page(width=W, height=H)
+            y = MT
+
+        # Faixa título
+        t_h = 20.0
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + t_h), color=gold_rgb, fill=yellow_rgb, width=0.85)
+        _draw_wrapped_lines(page, ML + 6, y + 4.0, [[(fp_data["titulo"], f_bld)]], 10.0, 12.5, align="center", box_w=CW - 12)
+        y += t_h
+
+        for ln in fp_data["linhas"]:
+            l_h = 19.0
+            draw_row_borders(page, y, l_h, [ML, ML + col1_w, ML + CW])
+            _draw_wrapped_lines(page, ML + pad_x, y + 3.5, [[(ln["label"], f_bld)]], 9.8, 12.5, align="right", box_w=col1_w - pad_x * 2)
+            _draw_wrapped_lines(page, ML + col1_w + pad_x, y + 3.5, [[(formatar_brl(ln["valor"]), f_bld)]], 9.8, 12.5, align="right", box_w=col2_w - pad_x * 2)
+            y += l_h
+
+        if nota_lines:
+            page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + nota_h), color=gold_rgb, fill=yellow_rgb, width=0.85)
+            _draw_wrapped_lines(page, ML + 8, y + 4.0, nota_lines, 9.2, 12.2, align="center", box_w=CW - 16)
+            y += nota_h
+
+        y += 10.0
 
     # Obs validade
     if y + 36 > H - MB:

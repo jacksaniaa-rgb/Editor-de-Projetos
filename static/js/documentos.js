@@ -664,6 +664,11 @@ export function ensureDocStructures() {
   if (!Array.isArray(orc.historico)) {
     orc.historico = [];
   }
+  if (!orc.formasPagamento || typeof orc.formasPagamento !== "object") {
+    orc.formasPagamento = createDefaultFormasPagamento();
+  } else if (!Array.isArray(orc.formasPagamento.opcoes)) {
+    orc.formasPagamento.opcoes = createDefaultFormasPagamento().opcoes;
+  }
 
   if (!proj.contrato) {
     proj.contrato = {
@@ -1265,6 +1270,33 @@ export function substituirTextoEmOrcamento(orc, termoDe, termoPara, incluirObs =
   return { totalOcorrencias, totalAmbientes, totalObs, backupItens, backupObs };
 }
 
+export function createDefaultFormasPagamento() {
+  return {
+    ativo: false,
+    titulo: "Formas de pagamentos",
+    opcoes: [
+      { id: uid("fp"), ativo: true, tipo: "parcelado", parcelas: 12, desc1: 0, desc2: 0 },
+      { id: uid("fp"), ativo: true, tipo: "parcelado", parcelas: 8, desc1: 7, desc2: 0 },
+      { id: uid("fp"), ativo: true, tipo: "avista", parcelas: 1, desc1: 5, desc2: 7 }
+    ],
+    nota: "Pagamento à vista 50% no ato do contrato 50% após a finalização da montagem dos móveis."
+  };
+}
+
+export function calcularOpcaoFormaPagamento(totalBruto, op) {
+  const tot = Math.max(0, Number(totalBruto || 0));
+  const d1 = Math.max(0, Math.min(99.9, parseNumBR(op?.desc1)));
+  const d2 = Math.max(0, Math.min(99.9, parseNumBR(op?.desc2)));
+  const aposD1 = tot * (1 - d1 / 100);
+  const totalLiquido = round2(aposD1 * (1 - d2 / 100));
+  const isAvista = op?.tipo === "avista";
+  const nParc = isAvista ? 1 : Math.max(1, parseInt(op?.parcelas || 1, 10) || 1);
+  const valorExibido = isAvista ? totalLiquido : round2(totalLiquido / nParc);
+  const label = isAvista ? "À vista:" : `${nParc}X de:`;
+  const descEfetivoPct = tot > 0 ? round2((1 - totalLiquido / tot) * 100) : 0;
+  return { label, valorExibido, totalLiquido, nParc, d1, d2, descEfetivoPct, isAvista };
+}
+
 function getBannerPreviewHtml(prefixoCnpj = false) {
   const emp = state.config?.empresa || {};
   const apPad = state.config?.apresentacaoPadrao || {};
@@ -1510,6 +1542,25 @@ export function renderOrcamento() {
                 <span class="doc-total-val" id="orc-total-display">${formatarBRL(calcTotalItensOrcamento())}</span>
               </div>
               <div id="orc-total-internal" class="orc-total-internal"></div>
+            </div>
+          </div>
+
+          <div class="doc-card" id="orc-fp-card">
+            <div class="doc-card-head">
+              <span>Formas de Pagamento <span id="orc-fp-badge" class="pill-tag ${orc.formasPagamento?.ativo ? "pill-ok" : ""}" style="margin-left:6px;text-transform:none;">${orc.formasPagamento?.ativo ? "Ativo no orçamento" : "Opcional"}</span></span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs" id="orc-fp-add" style="display:${orc.formasPagamento?.ativo ? "inline-flex" : "none"};">${iconSvg("plus")}<span>Opção</span></button>
+                <button type="button" class="btn-outline btn-xs" id="orc-fp-reset" style="display:${orc.formasPagamento?.ativo ? "inline-flex" : "none"};">Restaurar padrão</button>
+                <button type="button" class="${orc.formasPagamento?.ativo ? "btn-outline" : "btn-primary"} btn-xs" id="orc-fp-toggle">${orc.formasPagamento?.ativo ? "Ocultar do orçamento" : "+ Incluir formas de pagamento"}</button>
+              </div>
+            </div>
+            <div id="orc-fp-body" style="display:${orc.formasPagamento?.ativo ? "flex" : "none"};flex-direction:column;gap:8px;">
+              <div class="fp-hint">Os descontos são em cascata: aplica a 1ª % sobre o total e a 2ª % sobre o valor restante (ex.: 5% + 7%).</div>
+              <div id="orc-fp-list" class="fp-list"></div>
+              <label class="fld" style="margin-top:2px;">
+                <span>Texto da faixa amarela inferior (condição à vista)</span>
+                <input type="text" id="orc-fp-nota" value="${escapeHtml(orc.formasPagamento?.nota ?? "")}" placeholder="Ex.: Pagamento à vista 50% no ato do contrato 50% após a montagem.">
+              </label>
             </div>
           </div>
 
@@ -2047,7 +2098,164 @@ export function renderOrcamento() {
     }));
   };
 
+  const ensureFp = () => {
+    if (!orc.formasPagamento || typeof orc.formasPagamento !== "object") {
+      orc.formasPagamento = createDefaultFormasPagamento();
+    }
+    if (!Array.isArray(orc.formasPagamento.opcoes)) {
+      orc.formasPagamento.opcoes = createDefaultFormasPagamento().opcoes;
+    }
+    return orc.formasPagamento;
+  };
+
+  const updateFpCalculatedValues = () => {
+    const fp = ensureFp();
+    const total = calcTotalItensOrcamento();
+    (fp.opcoes || []).forEach((op, idx) => {
+      const elVal = document.querySelector(`.fp-calc-val[data-idx="${idx}"]`);
+      const elSub = document.querySelector(`.fp-calc-sub[data-idx="${idx}"]`);
+      if (!elVal) return;
+      const calc = calcularOpcaoFormaPagamento(total, op);
+      elVal.textContent = calc.isAvista ? `À vista ${formatarBRL(calc.valorExibido)}` : `${calc.nParc}X de ${formatarBRL(calc.valorExibido)}`;
+      if (elSub) {
+        const parts = [];
+        if (calc.descEfetivoPct > 0) parts.push(`-${calc.descEfetivoPct.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
+        if (!calc.isAvista && calc.descEfetivoPct > 0) parts.push(`total ${formatarBRL(calc.totalLiquido)}`);
+        elSub.textContent = parts.join(" · ");
+      }
+    });
+  };
+
+  const renderFormasPagList = () => {
+    const fp = ensureFp();
+    const box = document.getElementById("orc-fp-list");
+    if (!box) return;
+    box.innerHTML = (fp.opcoes || []).map((op, idx) => {
+      const isAv = op.tipo === "avista";
+      return `
+        <div class="fp-edit-row" data-idx="${idx}">
+          <input type="checkbox" class="fp-chk" data-idx="${idx}" ${op.ativo !== false ? "checked" : ""} title="Exibir esta opção no orçamento">
+          <select class="fp-tipo" data-idx="${idx}" aria-label="Tipo">
+            <option value="parcelado" ${!isAv ? "selected" : ""}>Parcelado</option>
+            <option value="avista" ${isAv ? "selected" : ""}>À vista</option>
+          </select>
+          <label class="fp-mini-fld ${isAv ? "is-disabled" : ""}">
+            <span>Parc.</span>
+            <input type="number" class="fp-parc" data-idx="${idx}" min="1" max="60" value="${escapeHtml(String(isAv ? 1 : (op.parcelas || 1)))}" ${isAv ? "disabled" : ""}>
+          </label>
+          <label class="fp-mini-fld">
+            <span>1º %</span>
+            <input type="text" class="fp-d1" data-idx="${idx}" value="${escapeHtml(String(op.desc1 ?? 0))}" placeholder="0">
+          </label>
+          <label class="fp-mini-fld">
+            <span>2º %</span>
+            <input type="text" class="fp-d2" data-idx="${idx}" value="${escapeHtml(String(op.desc2 ?? 0))}" placeholder="0">
+          </label>
+          <div class="fp-calc-wrap">
+            <div class="fp-calc-val" data-idx="${idx}">—</div>
+            <div class="fp-calc-sub" data-idx="${idx}"></div>
+          </div>
+          <button type="button" class="btn-danger-outline btn-xs fp-del" data-idx="${idx}" title="Remover opção">${iconSvg("trash")}</button>
+        </div>`;
+    }).join("");
+
+    box.querySelectorAll(".fp-chk").forEach(chk => chk.addEventListener("change", () => {
+      fp.opcoes[Number(chk.dataset.idx)].ativo = chk.checked;
+      updateOrcPreview(); touchProjeto();
+    }));
+    box.querySelectorAll(".fp-tipo").forEach(sel => sel.addEventListener("change", () => {
+      const it = fp.opcoes[Number(sel.dataset.idx)];
+      it.tipo = sel.value === "avista" ? "avista" : "parcelado";
+      if (it.tipo === "avista") it.parcelas = 1;
+      else if (!it.parcelas || it.parcelas < 2) it.parcelas = 6;
+      renderFormasPagList();
+      updateOrcPreview();
+      touchProjeto();
+    }));
+    box.querySelectorAll(".fp-parc").forEach(inp => inp.addEventListener("input", () => {
+      fp.opcoes[Number(inp.dataset.idx)].parcelas = Math.max(1, parseInt(inp.value || "1", 10) || 1);
+      updateFpCalculatedValues();
+      updateOrcPreview();
+      touchProjeto();
+    }));
+    box.querySelectorAll(".fp-d1").forEach(inp => inp.addEventListener("input", () => {
+      fp.opcoes[Number(inp.dataset.idx)].desc1 = Math.max(0, Math.min(99.9, parseNumBR(inp.value)));
+      updateFpCalculatedValues();
+      updateOrcPreview();
+      touchProjeto();
+    }));
+    box.querySelectorAll(".fp-d2").forEach(inp => inp.addEventListener("input", () => {
+      fp.opcoes[Number(inp.dataset.idx)].desc2 = Math.max(0, Math.min(99.9, parseNumBR(inp.value)));
+      updateFpCalculatedValues();
+      updateOrcPreview();
+      touchProjeto();
+    }));
+    box.querySelectorAll(".fp-del").forEach(btn => btn.addEventListener("click", () => {
+      fp.opcoes.splice(Number(btn.dataset.idx), 1);
+      renderFormasPagList();
+      updateOrcPreview();
+      touchProjeto();
+    }));
+    updateFpCalculatedValues();
+  };
+
+  const syncFpUiVisibility = () => {
+    const fp = ensureFp();
+    const body = document.getElementById("orc-fp-body");
+    const badge = document.getElementById("orc-fp-badge");
+    const btnTog = document.getElementById("orc-fp-toggle");
+    const btnAdd = document.getElementById("orc-fp-add");
+    const btnRes = document.getElementById("orc-fp-reset");
+    if (body) body.style.display = fp.ativo ? "flex" : "none";
+    if (badge) {
+      badge.textContent = fp.ativo ? "Ativo no orçamento" : "Opcional";
+      badge.className = fp.ativo ? "pill-tag pill-ok" : "pill-tag";
+    }
+    if (btnTog) {
+      btnTog.textContent = fp.ativo ? "Ocultar do orçamento" : "+ Incluir formas de pagamento";
+      btnTog.className = fp.ativo ? "btn-outline btn-xs" : "btn-primary btn-xs";
+    }
+    if (btnAdd) btnAdd.style.display = fp.ativo ? "inline-flex" : "none";
+    if (btnRes) btnRes.style.display = fp.ativo ? "inline-flex" : "none";
+  };
+
+  document.getElementById("orc-fp-toggle")?.addEventListener("click", () => {
+    const fp = ensureFp();
+    fp.ativo = !fp.ativo;
+    if (fp.ativo && !(fp.opcoes || []).length) {
+      fp.opcoes = createDefaultFormasPagamento().opcoes;
+    }
+    syncFpUiVisibility();
+    renderFormasPagList();
+    updateOrcPreview();
+    touchProjeto();
+  });
+  document.getElementById("orc-fp-add")?.addEventListener("click", () => {
+    const fp = ensureFp();
+    fp.opcoes.push({ id: uid("fp"), ativo: true, tipo: "parcelado", parcelas: 10, desc1: 0, desc2: 0 });
+    renderFormasPagList();
+    updateOrcPreview();
+    touchProjeto();
+  });
+  document.getElementById("orc-fp-reset")?.addEventListener("click", () => {
+    const def = createDefaultFormasPagamento();
+    def.ativo = true;
+    orc.formasPagamento = def;
+    const notaInp = document.getElementById("orc-fp-nota");
+    if (notaInp) notaInp.value = def.nota;
+    renderFormasPagList();
+    updateOrcPreview();
+    touchProjeto();
+    emit("toast", { msg: "Formas de pagamento restauradas para o padrão (12X, 8X e À vista).", type: "ok" });
+  });
+  document.getElementById("orc-fp-nota")?.addEventListener("input", (e) => {
+    ensureFp().nota = e.target.value;
+    updateOrcPreview();
+    touchProjeto();
+  });
+
   renderItensList();
+  renderFormasPagList();
   renderObsList();
   updateOrcPreview();
 
@@ -3244,6 +3452,47 @@ function updateOrcPreview() {
     .filter(o => o.ativo !== false && String(o.texto || "").trim())
     .map(o => `<div> - ${escapeHtml(o.texto)}</div>`).join("");
 
+  const fp = orc.formasPagamento;
+  let fpHtml = "";
+  if (fp?.ativo) {
+    const ativas = (fp.opcoes || []).filter(o => o.ativo !== false);
+    if (ativas.length) {
+      const notaTxt = String(fp.nota || "").trim();
+      fpHtml = `
+        <table class="paper-table paper-fp-table">
+          <tbody>
+            <tr><td colspan="2" class="paper-fp-banner">${escapeHtml(fp.titulo || "Formas de pagamentos")}</td></tr>
+            ${ativas.map(op => {
+              const c = calcularOpcaoFormaPagamento(total, op);
+              return `
+                <tr>
+                  <td class="paper-fp-lbl">${escapeHtml(c.label)}</td>
+                  <td class="paper-num paper-bold" style="width:125px;">${formatarBRL(c.valorExibido)}</td>
+                </tr>`;
+            }).join("")}
+            ${notaTxt ? `<tr><td colspan="2" class="paper-fp-banner">${escapeHtml(notaTxt)}</td></tr>` : ""}
+          </tbody>
+        </table>`;
+    }
+  }
+
+  // Mantém os valores calculados ao vivo no card de Formas de Pagamento quando o total muda
+  if (fp?.ativo) {
+    (fp.opcoes || []).forEach((op, idx) => {
+      const elVal = document.querySelector(`.fp-calc-val[data-idx="${idx}"]`);
+      const elSub = document.querySelector(`.fp-calc-sub[data-idx="${idx}"]`);
+      if (!elVal) return;
+      const c = calcularOpcaoFormaPagamento(total, op);
+      elVal.textContent = c.isAvista ? `À vista ${formatarBRL(c.valorExibido)}` : `${c.nParc}X de ${formatarBRL(c.valorExibido)}`;
+      if (elSub) {
+        const parts = [];
+        if (c.descEfetivoPct > 0) parts.push(`-${c.descEfetivoPct.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
+        if (!c.isAvista && c.descEfetivoPct > 0) parts.push(`total ${formatarBRL(c.totalLiquido)}`);
+        elSub.textContent = parts.join(" · ");
+      }
+    });
+  }
+
   el.innerHTML = `
     ${getBannerPreviewHtml(false)}
     <table class="paper-table">
@@ -3267,6 +3516,7 @@ function updateOrcPreview() {
         </tr>
       </tbody>
     </table>
+    ${fpHtml}
     <div class="paper-bold paper-italic" style="margin-top:8px;">Obs: Orçamento válido por ${escapeHtml(String(orc.validadeDias || 7))} dias.</div>
     <div class="paper-bold" style="margin-top:4px;">Obs:</div>
     <div style="font-size:10px;line-height:1.35;">${obsHtml}</div>`;

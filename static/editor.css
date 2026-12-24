@@ -3796,6 +3796,94 @@ button.emp-tag:hover { filter: brightness(0.96); }
   margin-top: 12px;
 }
 
+/* Formas de Pagamento no Orçamento (Editor + Prévia A4) */
+.fp-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.fp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fp-edit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+.fp-edit-row .fp-tipo {
+  width: 106px;
+  height: 32px;
+  font-size: 12px;
+}
+.fp-mini-fld {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.fp-mini-fld.is-disabled { opacity: 0.45; }
+.fp-mini-fld > span {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.fp-mini-fld > input {
+  width: 48px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--text);
+}
+.fp-mini-fld > input:focus { outline: none; box-shadow: none; }
+.fp-calc-wrap {
+  margin-left: auto;
+  text-align: right;
+  min-width: 120px;
+}
+.fp-calc-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+.fp-calc-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.paper-fp-table {
+  margin-top: 8px;
+}
+.paper-fp-banner {
+  background: #FFC000 !important;
+  color: #111111 !important;
+  font-weight: 700;
+  text-align: center;
+  padding: 5px 8px !important;
+  font-size: 10.5px;
+}
+.paper-fp-lbl {
+  text-align: right;
+  font-weight: 700;
+  color: #111111;
+}
+
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }
 @media print {
