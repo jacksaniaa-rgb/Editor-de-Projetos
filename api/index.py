@@ -229,6 +229,9 @@ class handler(BaseHTTPRequestHandler):
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         f"{cli} - Orçamento - {hoje_tag}.xlsx",
                     )
+                elif formato == "custos_pdf":
+                    raw = docex.gerar_custos_pdf(projeto, cfg, "", APP_DIR)
+                    self._send_binary(raw, "application/pdf", f"{cli} - Custos Interno - {hoje_tag}.pdf")
                 else:
                     raw = docex.gerar_orcamento_pdf(projeto, cfg, "", APP_DIR)
                     self._send_binary(raw, "application/pdf", f"{cli} - Orçamento - {hoje_tag}.pdf")

@@ -11,6 +11,7 @@ import copy
 import datetime
 import io
 import json
+import math
 import os
 import re
 from typing import Any
@@ -387,6 +388,9 @@ def _resolver_logo_path(projeto: dict[str, Any], config: dict[str, Any], project
     return None
 
 
+_PYMUPDF_FONT_BYTES_CACHE: dict[bool, bytes] = {}
+
+
 def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     cands = (
         [
@@ -411,7 +415,19 @@ def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | Ima
                 return ImageFont.truetype(p, size)
             except Exception:
                 pass
-    return ImageFont.load_default()
+    # Fallback escalável garantido via fonte embutida do PyMuPDF (funciona na Vercel/Linux sem TTFs do sistema)
+    try:
+        buf = _PYMUPDF_FONT_BYTES_CACHE.get(bool(bold))
+        if buf is None:
+            buf = bytes(pymupdf.Font("hebo" if bold else "helv").buffer)
+            _PYMUPDF_FONT_BYTES_CACHE[bool(bold)] = buf
+        return ImageFont.truetype(io.BytesIO(buf), size)
+    except Exception:
+        pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _draw_spaced_text(
@@ -661,11 +677,21 @@ def gerar_banner_cabecalho_png(
         f_title = _load_pil_font(54, bold=True)
         draw.text((70, body_h // 2 - 30), str(emp.get("nomeFantasia")), font=f_title, fill=(255, 255, 255, 255))
 
-    font_info = _load_pil_font(36, bold=True)
+    info_size = 36
+    font_info = _load_pil_font(info_size, bold=True)
     if linhas:
-        line_h = 46
+        max_right_w = int(largura * 0.41)
+        max_lw = 0
+        for ln in linhas:
+            bbox = draw.textbbox((0, 0), ln, font=font_info)
+            max_lw = max(max_lw, bbox[2] - bbox[0])
+        if max_lw > max_right_w and max_lw > 0:
+            fit_r = max_right_w / float(max_lw)
+            info_size = max(24, int(round(info_size * fit_r)))
+            font_info = _load_pil_font(info_size, bold=True)
+        line_h = int(round(info_size * 1.28))
         total_th = len(linhas) * line_h
-        y_cur = max(20, (body_h - total_th) // 2)
+        y_cur = max(18, (body_h - total_th) // 2)
         x_center = int(largura * 0.76)
         for ln in linhas:
             bbox = draw.textbbox((0, 0), ln, font=font_info)
@@ -1902,6 +1928,566 @@ def gerar_contrato_pdf(projeto: dict[str, Any], config: dict[str, Any], project_
         page.draw_line((x_s2, y), (x_s2 + sig_w, y), color=(0, 0, 0), width=0.8)
         _draw_wrapped_lines(page, x_s1, y + 4, [[(f"Testemunha 1: {extras.get('testemunha1', '')}", f_reg)]], 8.5, 12, align="center", box_w=sig_w)
         _draw_wrapped_lines(page, x_s2, y + 4, [[(f"Testemunha 2: {extras.get('testemunha2', '')}", f_reg)]], 8.5, 12, align="center", box_w=sig_w)
+
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    return out.getvalue()
+
+
+# =============================================================================
+# PLANILHA DE CUSTOS (USO INTERNO): .PDF A4 PAISAGEM
+# =============================================================================
+
+def _parse_num_br_py(val: Any) -> float:
+    if val is None or isinstance(val, bool):
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val) if math.isfinite(float(val)) else 0.0
+    s = str(val).strip()
+    if not s:
+        return 0.0
+    s = re.sub(r"[R$\s]", "", s, flags=re.IGNORECASE)
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        v = float(s)
+        return v if math.isfinite(v) else 0.0
+    except Exception:
+        return 0.0
+
+
+def _fmt_num_br_py(val: float, decimals: int = 1) -> str:
+    return f"{val:,.{decimals}f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def _fmt_pct_short_py(val: float) -> str:
+    if abs(val - round(val)) < 1e-6:
+        return str(int(round(val)))
+    return f"{val:.1f}".replace(".", ",")
+
+
+def _fmt_margem_label_py(pct1: float, pct2: float) -> str:
+    p1 = max(0.0, float(pct1 or 0.0))
+    p2 = max(0.0, float(pct2 or 0.0))
+    if p1 == 0 and p2 == 0:
+        return "Sem (0%)"
+    if p2 == 0:
+        return f"{_fmt_pct_short_py(p1)}%"
+    if p1 == 0:
+        return f"{_fmt_pct_short_py(p2)}%"
+    return f"{_fmt_pct_short_py(p1)}% + {_fmt_pct_short_py(p2)}%"
+
+
+def _calc_mdf_com_margem_py(bruto: float, pct1: float, pct2: float = 0.0) -> float:
+    v = max(0.0, float(bruto or 0.0))
+    p1 = max(0.0, float(pct1 or 0.0))
+    p2 = max(0.0, float(pct2 or 0.0))
+    if p1 > 0:
+        v = round(v * (1.0 + p1 / 100.0), 2)
+    if p2 > 0:
+        v = round(v * (1.0 + p2 / 100.0), 2)
+    return round(v, 2)
+
+
+def _get_margem_padrao_py(orc: dict[str, Any], cfg: dict[str, Any]) -> tuple[float, float]:
+    mp = orc.get("margemPadrao")
+    if not isinstance(mp, dict):
+        mp = (cfg.get("orcamentoPadrao") or {}).get("margemPadrao")
+    if not isinstance(mp, dict):
+        return 12.0, 12.0
+    if mp.get("pct1") is None and mp.get("etapas") is not None:
+        try:
+            et = int(mp.get("etapas"))
+        except Exception:
+            et = 2
+        pc = _parse_num_br_py(mp.get("pct"))
+        p_base = pc if pc >= 0 else 12.0
+        if et == 0:
+            return 0.0, 0.0
+        if et == 1:
+            return p_base, 0.0
+        return p_base, p_base
+    raw_p1 = mp.get("pct1")
+    raw_p2 = mp.get("pct2")
+    p1 = max(0.0, _parse_num_br_py(raw_p1)) if raw_p1 not in (None, "") else 12.0
+    p2 = max(0.0, _parse_num_br_py(raw_p2)) if raw_p2 not in (None, "") else 0.0
+    return p1, p2
+
+
+def _get_margem_item_py(it: dict[str, Any], padrao: tuple[float, float]) -> tuple[float, float]:
+    p1_pad, p2_pad = padrao
+    m_tipo = str(it.get("margemTipo") or "").strip().lower()
+    if m_tipo == "sem":
+        return 0.0, 0.0
+    if it.get("margemPct1") not in (None, "") and str(it.get("margemPct1")).strip() != "":
+        p1 = max(0.0, _parse_num_br_py(it.get("margemPct1")))
+        p2 = max(0.0, _parse_num_br_py(it.get("margemPct2") or 0))
+        return p1, p2
+    if it.get("margemEtapas") not in (None, "") and str(it.get("margemEtapas")).strip() != "":
+        try:
+            et = max(0, int(it.get("margemEtapas") or 0))
+        except Exception:
+            et = 2
+        raw_pc = it.get("margemPct")
+        pc = max(0.0, _parse_num_br_py(raw_pc)) if raw_pc not in (None, "") and str(raw_pc).strip() != "" else p1_pad
+        if et == 0:
+            return 0.0, 0.0
+        if et == 1:
+            return pc, 0.0
+        return pc, pc
+    return p1_pad, p2_pad
+
+
+def gerar_custos_pdf(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes:
+    """Gera PDF A4 Paisagem interno da Planilha de Custos (NÃO enviar ao cliente)."""
+    orc = projeto.get("orcamento") or {}
+    orc_pad = (config or {}).get("orcamentoPadrao") or {}
+    cliente = (orc.get("cliente") or projeto.get("cliente") or "").strip() or "Cliente"
+    data_orc = normalizar_data_ddmmyyyy(orc.get("data"))
+    itens = orc.get("itens") or []
+
+    mp1, mp2 = _get_margem_padrao_py(orc, config or {})
+    fator_pad = (1.0 + mp1 / 100.0) * (1.0 + mp2 / 100.0)
+    pct_total_pad = (fator_pad - 1.0) * 100.0
+    led_padrao = _parse_num_br_py(orc_pad.get("valorLedMetro"))
+    if led_padrao <= 0:
+        led_padrao = 500.0
+    mult_vidro_pad = 1 if str(orc_pad.get("multiplicadorVidroPadrao")) == "1" else 2
+
+    rows_data: list[dict[str, Any]] = []
+    total_mdf_bruto = 0.0
+    total_mdf_1x = 0.0
+    total_mdf_com_margem = 0.0
+    total_led = 0.0
+    total_vidro = 0.0
+    total_metalon = 0.0
+    total_extras = 0.0
+    total_acess = 0.0
+    total_calculado = 0.0
+    total_com_1x = 0.0
+    total_geral = 0.0
+    qtd_manuais = 0
+    qtd_a_cotar = 0
+    tem_mdf_bruto = False
+
+    for it in itens:
+        if not isinstance(it, dict):
+            continue
+        nome = (it.get("titulo") or it.get("ambiente") or "Ambiente").strip()
+        ac = it.get("acessorios") if isinstance(it.get("acessorios"), dict) else {}
+
+        led_m = max(0.0, _parse_num_br_py(ac.get("ledMetros")))
+        raw_led_u = ac.get("ledValorMetro")
+        led_unit = max(0.0, _parse_num_br_py(raw_led_u)) if raw_led_u not in (None, "") and str(raw_led_u).strip() != "" else led_padrao
+        led_total = round(led_m * led_unit, 2)
+
+        vidro_liq = max(0.0, _parse_num_br_py(ac.get("vidroLiquido")))
+        raw_vm = ac.get("vidroMult")
+        if raw_vm in (None, ""):
+            raw_vm = ac.get("vidroMultiplicador")
+        if raw_vm in (None, ""):
+            vidro_mult = mult_vidro_pad
+        else:
+            vidro_mult = 1 if str(raw_vm).strip() == "1" else 2
+        vidro_total = round(vidro_liq * vidro_mult, 2)
+
+        metalon_total = round(max(0.0, _parse_num_br_py(ac.get("metalonValor"))), 2)
+        extras_arr = ac.get("extras") if isinstance(ac.get("extras"), list) else []
+        extras_total = round(sum(max(0.0, _parse_num_br_py(ex.get("valor"))) for ex in extras_arr if isinstance(ex, dict)), 2)
+        acess_line = round(led_total + vidro_total + metalon_total + extras_total, 2)
+
+        p1, p2 = _get_margem_item_py(it, (mp1, mp2))
+        has_bruto = it.get("valorMdfBruto") not in (None, "") and str(it.get("valorMdfBruto")).strip() != ""
+        has_manual = it.get("valorManual") not in (None, "") and str(it.get("valorManual")).strip() != ""
+        a_cotar = bool(it.get("aCotar"))
+
+        if has_bruto:
+            tem_mdf_bruto = True
+            mdf_bruto = max(0.0, _parse_num_br_py(it.get("valorMdfBruto")))
+            mdf_1x = _calc_mdf_com_margem_py(mdf_bruto, p1, 0.0)
+            mdf_com_marg = _calc_mdf_com_margem_py(mdf_bruto, p1, p2)
+            bruto_line = mdf_bruto
+        else:
+            mdf_bruto = None
+            raw_marc = it.get("valorMarcenaria")
+            if raw_marc not in (None, "") and str(raw_marc).strip() != "":
+                mdf_com_marg = max(0.0, _parse_num_br_py(raw_marc))
+            else:
+                mdf_com_marg = max(0.0, _parse_num_br_py(it.get("valor")) - acess_line)
+            mdf_1x = mdf_com_marg
+            bruto_line = mdf_com_marg
+
+        calc_line = round(mdf_com_marg + acess_line, 2)
+        com_1x_line = round(mdf_1x + acess_line, 2)
+
+        if has_manual:
+            final_line = round(max(0.0, _parse_num_br_py(it.get("valorManual"))), 2)
+            qtd_manuais += 1
+        elif it.get("valor") not in (None, "") and str(it.get("valor")).strip() != "":
+            final_line = round(max(0.0, _parse_num_br_py(it.get("valor"))), 2)
+        else:
+            final_line = calc_line
+
+        if a_cotar:
+            qtd_a_cotar += 1
+
+        folga_1x_reais = round(final_line - com_1x_line, 2) if mdf_bruto is not None else None
+        folga_1x_pct = round((folga_1x_reais / final_line) * 100.0, 1) if (folga_1x_reais is not None and final_line > 0) else None
+
+        total_mdf_bruto += bruto_line
+        total_mdf_1x += mdf_1x
+        total_mdf_com_margem += mdf_com_marg
+        total_led += led_total
+        total_vidro += vidro_total
+        total_metalon += metalon_total
+        total_extras += extras_total
+        total_acess += acess_line
+        total_calculado += calc_line
+        total_com_1x += com_1x_line
+        total_geral += final_line
+
+        rows_data.append({
+            "nome": nome,
+            "a_cotar": a_cotar,
+            "is_manual": has_manual,
+            "mdf_bruto": mdf_bruto,
+            "mdf_com_marg": mdf_com_marg,
+            "margem_lbl": _fmt_margem_label_py(p1, p2) if mdf_bruto is not None else "—",
+            "p1": p1,
+            "led_m": led_m,
+            "led_total": led_total,
+            "vidro_liq": vidro_liq,
+            "vidro_mult": vidro_mult,
+            "vidro_total": vidro_total,
+            "metalon_total": metalon_total,
+            "extras_total": extras_total,
+            "extras_count": len(extras_arr),
+            "final_line": final_line,
+            "calc_line": calc_line,
+            "folga_1x_pct": folga_1x_pct,
+        })
+
+    total_mdf_bruto = round(total_mdf_bruto, 2)
+    total_mdf_1x = round(total_mdf_1x, 2)
+    total_mdf_com_margem = round(total_mdf_com_margem, 2)
+    total_led = round(total_led, 2)
+    total_vidro = round(total_vidro, 2)
+    total_metalon = round(total_metalon, 2)
+    total_extras = round(total_extras, 2)
+    total_acess = round(total_acess, 2)
+    total_calculado = round(total_calculado, 2)
+    total_com_1x = round(total_com_1x, 2)
+    total_geral = round(total_geral, 2)
+
+    mdf_alvo_geral = total_geral - total_acess
+    extra_pct_sobre_1x = round(((mdf_alvo_geral / total_mdf_1x) - 1.0) * 100.0, 1) if (tem_mdf_bruto and total_mdf_1x > 0 and total_geral > 0) else None
+    folga_pad_reais = round(total_geral - total_calculado, 2)
+    folga_pad_pct = round((folga_pad_reais / total_geral) * 100.0, 1) if total_geral > 0 else 0.0
+    folga_1x_reais_g = round(total_geral - total_com_1x, 2) if tem_mdf_bruto else None
+    folga_1x_pct_g = round((folga_1x_reais_g / total_geral) * 100.0, 1) if (folga_1x_reais_g is not None and total_geral > 0) else None
+
+    # Layout A4 Paisagem
+    PW, PH = 842.0, 595.0
+    ML, MR, MT, MB = 28.0, 28.0, 24.0, 30.0
+    CW = PW - ML - MR  # 786.0
+
+    # 8 colunas somando exatamente 786 pt
+    col_defs = [
+        ("Ambiente", 186.0, "left"),
+        ("MDF Promob", 95.0, "right"),
+        ("Margem", 78.0, "center"),
+        ("LED", 82.0, "right"),
+        ("Vidro", 86.0, "right"),
+        ("Metalon", 78.0, "right"),
+        ("Extras", 78.0, "right"),
+        ("Final p/ Cliente", 103.0, "right"),
+    ]
+    col_x = [ML]
+    for _lbl, cw, _al in col_defs:
+        col_x.append(col_x[-1] + cw)
+
+    f_reg, f_bld, f_ita, _f_bi = _get_pdf_fonts()
+
+    # Paleta
+    c_dark = (58 / 255.0, 58 / 255.0, 58 / 255.0)
+    c_gold = (214 / 255.0, 168 / 255.0, 41 / 255.0)
+    c_red_bg = (185 / 255.0, 28 / 255.0, 48 / 255.0)
+    c_border = (212 / 255.0, 212 / 255.0, 218 / 255.0)
+    c_hdr_bg = (243 / 255.0, 243 / 255.0, 246 / 255.0)
+    c_zebra = (250 / 255.0, 250 / 255.0, 252 / 255.0)
+    c_tot_bg = (239 / 255.0, 240 / 255.0, 244 / 255.0)
+    c_kpi_bg = (255 / 255.0, 255 / 255.0, 255 / 255.0)
+    c_kpi_hi_bg = (255 / 255.0, 245 / 255.0, 246 / 255.0)
+    c_kpi_hi_bd = (214 / 255.0, 82 / 255.0, 102 / 255.0)
+    c_warn_bg = (254 / 255.0, 246 / 255.0, 224 / 255.0)
+    c_warn_bd = (224 / 255.0, 182 / 255.0, 84 / 255.0)
+    c_warn_tx = (132 / 255.0, 86 / 255.0, 12 / 255.0)
+    c_muted = (105 / 255.0, 110 / 255.0, 120 / 255.0)
+    c_green = (22 / 255.0, 118 / 255.0, 62 / 255.0)
+    c_ink = (28 / 255.0, 30 / 255.0, 36 / 255.0)
+    c_white = (1.0, 1.0, 1.0)
+    c_soft_w = (226 / 255.0, 228 / 255.0, 232 / 255.0)
+
+    def _put_text(page: pymupdf.Page, x: float, y_base: float, text: str, font: pymupdf.Font, fs: float, color=c_ink) -> None:
+        if not text:
+            return
+        tw = pymupdf.TextWriter(page.rect)
+        tw.append((x, y_base), text, font=font, fontsize=fs)
+        tw.write_text(page, color=color)
+
+    def _put_aligned(page: pymupdf.Page, x0: float, x1: float, y_base: float, text: str, font: pymupdf.Font, fs: float, align: str = "left", color=c_ink, pad: float = 6.0) -> None:
+        if not text:
+            return
+        w_txt = font.text_length(text, fontsize=fs)
+        if align == "right":
+            tx = x1 - pad - w_txt
+        elif align == "center":
+            tx = x0 + max(pad, ((x1 - x0) - w_txt) / 2.0)
+        else:
+            tx = x0 + pad
+        _put_text(page, tx, y_base, text, font, fs, color)
+
+    def _fit_text_ellipsis(text: str, font: pymupdf.Font, fs: float, max_w: float) -> str:
+        s = str(text or "")
+        if font.text_length(s, fontsize=fs) <= max_w:
+            return s
+        while len(s) > 1 and font.text_length(s + "…", fontsize=fs) > max_w:
+            s = s[:-1]
+        return s.rstrip() + "…"
+
+    def _draw_header_bar(page: pymupdf.Page, compact: bool = False) -> float:
+        bh = 34.0 if compact else 48.0
+        rect = pymupdf.Rect(ML, MT, ML + CW, MT + bh)
+        page.draw_rect(rect, color=None, fill=c_dark)
+        page.draw_rect(pymupdf.Rect(ML, MT + bh - 3.0, ML + CW, MT + bh), color=None, fill=c_gold)
+
+        title = "PLANILHA DE CUSTOS — USO INTERNO"
+        _put_text(page, ML + 12.0, MT + (19.0 if compact else 22.0), title, f_bld, 11.5 if compact else 13.0, c_white)
+        tw_t = f_bld.text_length(title, fontsize=11.5 if compact else 13.0)
+        pill_x = ML + 12.0 + tw_t + 10.0
+        pill_lbl = "NÃO ENVIAR AO CLIENTE"
+        pw_p = f_bld.text_length(pill_lbl, fontsize=6.8) + 12.0
+        py0 = MT + (8.0 if compact else 11.5)
+        page.draw_rect(pymupdf.Rect(pill_x, py0, pill_x + pw_p, py0 + 13.5), color=None, fill=c_red_bg, radius=0.25)
+        _put_text(page, pill_x + 6.0, py0 + 9.3, pill_lbl, f_bld, 6.8, c_white)
+
+        if not compact:
+            sub_left = f"Cliente: {cliente}   ·   Data: {data_orc}"
+            _put_text(page, ML + 12.0, MT + 37.5, _fit_text_ellipsis(sub_left, f_reg, 8.6, 390.0), f_reg, 8.6, c_soft_w)
+
+            fator_str = f"{fator_pad:.4f}".replace(".", ",")
+            pct_str = f"{pct_total_pad:.2f}".replace(".", ",")
+            r1 = f"Margem padrão: {_fmt_margem_label_py(mp1, mp2)} (= ×{fator_str} / +{pct_str}%)"
+            r2 = f"LED padrão: {formatar_brl(led_padrao)}/m  ·  Vidro padrão: ×{mult_vidro_pad}"
+            _put_aligned(page, ML + 400.0, ML + CW, MT + 20.5, r1, f_bld, 8.4, "right", c_white, pad=12.0)
+            _put_aligned(page, ML + 400.0, ML + CW, MT + 35.5, r2, f_reg, 7.8, "right", c_soft_w, pad=12.0)
+        else:
+            _put_aligned(page, ML + 400.0, ML + CW, MT + 19.5, f"Cliente: {cliente} · {data_orc}", f_reg, 8.2, "right", c_soft_w, pad=12.0)
+        return MT + bh + 10.0
+
+    def _draw_table_header(page: pymupdf.Page, y_top: float) -> float:
+        hh = 22.0
+        page.draw_rect(pymupdf.Rect(ML, y_top, ML + CW, y_top + hh), color=c_border, fill=c_hdr_bg, width=0.6)
+        for i, (lbl, _cw, al) in enumerate(col_defs):
+            _put_aligned(page, col_x[i], col_x[i + 1], y_top + 14.0, lbl.upper(), f_bld, 7.4, al, c_muted, pad=6.0)
+            if i > 0:
+                page.draw_line((col_x[i], y_top), (col_x[i], y_top + hh), color=c_border, width=0.45)
+        return y_top + hh
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=PW, height=PH)
+    y = _draw_header_bar(page, compact=False)
+
+    # 4 KPI cards
+    gap_k = 8.0
+    kw = (CW - gap_k * 3) / 4.0
+    kh = 48.0
+    kpis = [
+        ("MDF BRUTO (PROMOB)", formatar_brl(total_mdf_bruto), "Soma base antes da margem", False),
+        ("MDF COM MARGEM", formatar_brl(total_mdf_com_margem), f"Acréscimo: {formatar_brl(total_mdf_com_margem - total_mdf_bruto)}", False),
+        ("COMPLEMENTOS", formatar_brl(total_acess), f"LED {formatar_brl(total_led)} · Vid. {formatar_brl(total_vidro)} · Met. {formatar_brl(total_metalon)}", False),
+        ("TOTAL FINAL P/ CLIENTE", formatar_brl(total_geral), f"{qtd_manuais} manual(is) ajustado(s)" if qtd_manuais > 0 else "Sincronizado c/ Orçamento e Contrato", True),
+    ]
+    for i, (k_lbl, k_val, k_sub, is_hi) in enumerate(kpis):
+        kx = ML + i * (kw + gap_k)
+        page.draw_rect(
+            pymupdf.Rect(kx, y, kx + kw, y + kh),
+            color=c_kpi_hi_bd if is_hi else c_border,
+            fill=c_kpi_hi_bg if is_hi else c_kpi_bg,
+            width=0.9 if is_hi else 0.6,
+        )
+        _put_text(page, kx + 9.0, y + 13.0, k_lbl, f_bld, 6.8, c_red_bg if is_hi else c_muted)
+        _put_text(page, kx + 9.0, y + 31.0, k_val, f_bld, 13.2, c_ink)
+        _put_text(page, kx + 9.0, y + 42.5, _fit_text_ellipsis(k_sub, f_reg, 6.6, kw - 16.0), f_reg, 6.6, c_muted)
+    y += kh + 8.0
+
+    # Barra compacta de margem equivalente / folga / desconto limite
+    if tem_mdf_bruto and total_geral > 0:
+        mh = 30.0
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + mh), color=c_border, fill=c_hdr_bg, width=0.55)
+        seg_w = CW / 3.0
+        if extra_pct_sobre_1x is not None:
+            if extra_pct_sobre_1x >= 0:
+                eq_txt = f"{_fmt_pct_short_py(mp1)}% + {_fmt_num_br_py(extra_pct_sobre_1x, 1)}%"
+            else:
+                eq_txt = f"{_fmt_pct_short_py(mp1)}% ({_fmt_num_br_py(extra_pct_sobre_1x, 1)}%)"
+        else:
+            eq_txt = "—"
+        folga_sign = "+" if folga_pad_reais > 0 else ""
+        folga_txt = f"{folga_sign}{formatar_brl(folga_pad_reais)} ({folga_sign}{_fmt_num_br_py(folga_pad_pct, 1)}%)"
+        desc_txt = (
+            f"{formatar_brl(max(0.0, folga_1x_reais_g or 0.0))} ({_fmt_num_br_py(max(0.0, folga_1x_pct_g or 0.0), 1)}%)"
+            if folga_1x_reais_g is not None and folga_1x_reais_g >= 0
+            else f"Abaixo de {_fmt_pct_short_py(mp1)}% ({formatar_brl(folga_1x_reais_g or 0.0)})"
+        )
+        meter_cols = [
+            ("EQUIVALENTE NO MDF", eq_txt, c_ink),
+            (f"FOLGA ATÉ O PADRÃO ({_fmt_margem_label_py(mp1, mp2)})", folga_txt, c_ink),
+            (f"DESCONTO LIMITE ATÉ {_fmt_pct_short_py(mp1)}%", desc_txt, c_green if (folga_1x_reais_g or 0.0) >= 0 else c_red_bg),
+        ]
+        for i, (m_lbl, m_val, m_col) in enumerate(meter_cols):
+            mx = ML + i * seg_w
+            if i > 0:
+                page.draw_line((mx, y + 5.0), (mx, y + mh - 5.0), color=c_border, width=0.5)
+            _put_text(page, mx + 10.0, y + 11.2, m_lbl, f_bld, 6.4, c_muted)
+            _put_text(page, mx + 10.0, y + 23.0, m_val, f_bld, 9.2, m_col)
+        y += mh + 7.0
+
+    # Aviso de itens "A cotar"
+    if qtd_a_cotar > 0:
+        ah = 19.0
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + ah), color=c_warn_bd, fill=c_warn_bg, width=0.6)
+        _put_text(
+            page,
+            ML + 9.0,
+            y + 12.6,
+            f"Atenção: há {qtd_a_cotar} ambiente(s) marcado(s) como A cotar (aguardando vidro / metalon / extras).",
+            f_bld,
+            7.8,
+            c_warn_tx,
+        )
+        y += ah + 8.0
+
+    y = _draw_table_header(page, y)
+
+    row_h = 28.0
+    max_y = PH - MB - 10.0
+
+    if not rows_data:
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + 32.0), color=c_border, fill=c_white, width=0.5)
+        _put_aligned(page, ML, ML + CW, y + 19.0, "Nenhum ambiente cadastrado neste orçamento.", f_ita, 9.0, "center", c_muted)
+        y += 32.0
+    else:
+        for idx, rd in enumerate(rows_data):
+            if y + row_h > max_y:
+                page = doc.new_page(width=PW, height=PH)
+                y = _draw_header_bar(page, compact=True)
+                y = _draw_table_header(page, y)
+
+            bg = c_warn_bg if rd["is_manual"] else (c_zebra if idx % 2 == 1 else c_white)
+            page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + row_h), color=c_border, fill=bg, width=0.45)
+            for ci in range(1, len(col_defs)):
+                page.draw_line((col_x[ci], y), (col_x[ci], y + row_h), color=c_border, width=0.35)
+
+            # Col 0: Ambiente + tags
+            nm_txt = _fit_text_ellipsis(rd["nome"], f_bld, 8.5, col_defs[0][1] - 12.0)
+            _put_text(page, col_x[0] + 6.0, y + 11.8, nm_txt, f_bld, 8.5, c_ink)
+            tags = []
+            if rd["a_cotar"]:
+                tags.append("A cotar")
+            if rd["is_manual"]:
+                tags.append("Manual")
+            if rd["extras_count"] > 1:
+                tags.append(f"{rd['extras_count']} extras")
+            if tags:
+                _put_text(page, col_x[0] + 6.0, y + 22.0, " · ".join(tags), f_bld, 6.6, c_warn_tx)
+            else:
+                _put_text(page, col_x[0] + 6.0, y + 22.0, f"Item #{idx + 1}", f_reg, 6.4, c_muted)
+
+            # Col 1: MDF Promob
+            if rd["mdf_bruto"] is not None:
+                _put_aligned(page, col_x[1], col_x[2], y + 11.8, formatar_brl(rd["mdf_bruto"]), f_reg, 8.2, "right", c_ink)
+                _put_aligned(page, col_x[1], col_x[2], y + 22.0, f"c/ marg: {formatar_brl(rd['mdf_com_marg'])}", f_reg, 6.2, "right", c_green)
+            else:
+                _put_aligned(page, col_x[1], col_x[2], y + 15.5, "—", f_reg, 8.2, "right", c_muted)
+
+            # Col 2: Margem
+            _put_aligned(page, col_x[2], col_x[3], y + 15.5, rd["margem_lbl"], f_reg, 7.6, "center", c_ink if rd["mdf_bruto"] is not None else c_muted)
+
+            # Col 3: LED
+            if rd["led_total"] > 0 or rd["led_m"] > 0:
+                _put_aligned(page, col_x[3], col_x[4], y + 11.8, formatar_brl(rd["led_total"]), f_reg, 8.1, "right", c_ink)
+                _put_aligned(page, col_x[3], col_x[4], y + 22.0, f"{_fmt_num_br_py(rd['led_m'], 1)} m", f_reg, 6.3, "right", c_muted)
+            else:
+                _put_aligned(page, col_x[3], col_x[4], y + 15.5, "—", f_reg, 8.1, "right", c_muted)
+
+            # Col 4: Vidro
+            if rd["vidro_total"] > 0 or rd["vidro_liq"] > 0:
+                _put_aligned(page, col_x[4], col_x[5], y + 11.8, formatar_brl(rd["vidro_total"]), f_reg, 8.1, "right", c_ink)
+                _put_aligned(page, col_x[4], col_x[5], y + 22.0, f"Líq. {formatar_brl(rd['vidro_liq'])} ×{rd['vidro_mult']}", f_reg, 6.0, "right", c_muted)
+            else:
+                _put_aligned(page, col_x[4], col_x[5], y + 15.5, "—", f_reg, 8.1, "right", c_muted)
+
+            # Col 5: Metalon
+            if rd["metalon_total"] > 0:
+                _put_aligned(page, col_x[5], col_x[6], y + 15.5, formatar_brl(rd["metalon_total"]), f_reg, 8.1, "right", c_ink)
+            else:
+                _put_aligned(page, col_x[5], col_x[6], y + 15.5, "—", f_reg, 8.1, "right", c_muted)
+
+            # Col 6: Extras
+            if rd["extras_total"] > 0:
+                _put_aligned(page, col_x[6], col_x[7], y + 11.8 if rd["extras_count"] > 1 else y + 15.5, formatar_brl(rd["extras_total"]), f_reg, 8.1, "right", c_ink)
+                if rd["extras_count"] > 1:
+                    _put_aligned(page, col_x[6], col_x[7], y + 22.0, f"{rd['extras_count']} itens", f_reg, 6.2, "right", c_muted)
+            else:
+                _put_aligned(page, col_x[6], col_x[7], y + 15.5, "—", f_reg, 8.1, "right", c_muted)
+
+            # Col 7: Final p/ Cliente
+            _put_aligned(page, col_x[7], col_x[8], y + 11.8, formatar_brl(rd["final_line"]), f_bld, 8.5, "right", c_ink)
+            mode_lbl = "Manual" if rd["is_manual"] else "Auto"
+            if rd["folga_1x_pct"] is not None:
+                sub_fin = f"{mode_lbl} · Desc. {_fmt_pct_short_py(rd['p1'])}%: {_fmt_num_br_py(rd['folga_1x_pct'], 1)}%"
+                sub_col = c_green if rd["folga_1x_pct"] >= 0 else c_red_bg
+            else:
+                sub_fin = mode_lbl
+                sub_col = c_muted
+            _put_aligned(page, col_x[7], col_x[8], y + 22.0, sub_fin, f_reg, 6.1, "right", sub_col)
+
+            y += row_h
+
+    # Linha TOTAL
+    tot_h = 26.0
+    if y + tot_h > max_y:
+        page = doc.new_page(width=PW, height=PH)
+        y = _draw_header_bar(page, compact=True)
+        y = _draw_table_header(page, y)
+
+    page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + tot_h), color=c_dark, fill=c_tot_bg, width=0.8)
+    for ci in range(1, len(col_defs)):
+        page.draw_line((col_x[ci], y), (col_x[ci], y + tot_h), color=c_border, width=0.4)
+    _put_text(page, col_x[0] + 6.0, y + 16.0, f"TOTAL ({len(rows_data)})", f_bld, 8.8, c_ink)
+    _put_aligned(page, col_x[1], col_x[2], y + 16.0, formatar_brl(total_mdf_bruto), f_bld, 8.3, "right", c_ink)
+    _put_aligned(page, col_x[2], col_x[3], y + 16.0, _fmt_margem_label_py(mp1, mp2), f_reg, 7.2, "center", c_muted)
+    _put_aligned(page, col_x[3], col_x[4], y + 16.0, formatar_brl(total_led), f_bld, 8.2, "right", c_ink)
+    _put_aligned(page, col_x[4], col_x[5], y + 16.0, formatar_brl(total_vidro), f_bld, 8.2, "right", c_ink)
+    _put_aligned(page, col_x[5], col_x[6], y + 16.0, formatar_brl(total_metalon), f_bld, 8.2, "right", c_ink)
+    _put_aligned(page, col_x[6], col_x[7], y + 16.0, formatar_brl(total_extras), f_bld, 8.2, "right", c_ink)
+    _put_aligned(page, col_x[7], col_x[8], y + 16.0, formatar_brl(total_geral), f_bld, 8.8, "right", c_red_bg)
+
+    # Rodapé em todas as páginas
+    total_pages = len(doc)
+    for pi in range(total_pages):
+        pg = doc[pi]
+        fy = PH - 16.0
+        pg.draw_line((ML, fy - 7.0), (ML + CW, fy - 7.0), color=c_border, width=0.45)
+        _put_text(pg, ML, fy + 2.0, "Documento interno — uso exclusivo da equipe · NÃO ENVIAR AO CLIENTE", f_ita, 7.2, c_muted)
+        _put_aligned(pg, ML + 400.0, ML + CW, fy + 2.0, f"Página {pi + 1} / {total_pages}", f_reg, 7.2, "right", c_muted, pad=0.0)
 
     out = io.BytesIO()
     doc.save(out)

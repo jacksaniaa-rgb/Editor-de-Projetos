@@ -2933,6 +2933,7 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
             <input type="number" min="0" max="100" step="0.5" id="oc-mp-pct2" value="${mp.pct2}" aria-label="Segunda margem">
             <span>%</span>
             <span class="orc-margem-factor" id="oc-mp-factor">= ×${fInfo.fatorStr} (+${fInfo.pctTotalStr}%)</span>
+            <button type="button" class="btn-outline btn-xs" id="oc-btn-print-custos" style="margin-left:6px;" title="Gerar PDF interno da Planilha de Custos (não envia ao cliente)">${iconSvg("pdf")}<span>Imprimir Custos (PDF)</span></button>
           </div>
           <div class="orc-margem-presets">
             <button type="button" class="orc-margem-preset ${mp.pct1 === 12 && mp.pct2 === 0 ? "active" : ""}" data-p1="12" data-p2="0">Só 12%</button>
@@ -3083,6 +3084,7 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
   wireOrcModeAndHistButtons(root);
   root.querySelector("#orc-btn-pdf")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "pdf"));
   root.querySelector("#orc-btn-xlsx")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "xlsx"));
+  root.querySelector("#oc-btn-print-custos")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "custos_pdf"));
   root.querySelector("#orc-btn-tabela")?.addEventListener("click", () => openTabelaPrecosModal());
   root.querySelector("#oc-btn-base")?.addEventListener("click", () => openTabelaPrecosModal());
   root.querySelector("#orc-btn-puxar-ap")?.addEventListener("click", () => {
@@ -4246,7 +4248,7 @@ async function executarGeracaoDocumento(tipo, formato) {
   }
   try {
     syncDatasAutomaticasDoc();
-    if (tipo === "orcamento") {
+    if (tipo === "orcamento" && formato !== "custos_pdf") {
       const fmtLbl = formato === "xlsx" ? "Excel" : "PDF";
       if (salvarRevisaoAutomaticaSeMudou(`Auto (ao gerar ${fmtLbl})`)) {
         touchProjeto();
@@ -4272,7 +4274,10 @@ async function executarGeracaoDocumento(tipo, formato) {
       a.download = first.filename || "documento";
       a.click();
     }
-    mostrarResultadoDocumentoModal(tipo === "orcamento" ? "Orçamento gerado" : "Contrato gerado", arqs);
+    const modalTitle = formato === "custos_pdf"
+      ? "Planilha de Custos gerada"
+      : (tipo === "orcamento" ? "Orçamento gerado" : "Contrato gerado");
+    mostrarResultadoDocumentoModal(modalTitle, arqs);
   } catch (err) {
     emit("toast", { msg: "Erro ao gerar documento: " + err.message, type: "err" });
   }

@@ -265,13 +265,26 @@ def _gerar_marcadagua_png(texto: str, opacidade: float = 0.14) -> bytes:
     img = Image.new("RGBA", (int(CANVAS_W), int(CANVAS_H)), (0, 0, 0, 0))
     tile = Image.new("RGBA", (int(CANVAS_W * 1.6), int(CANVAS_H * 1.6)), (0, 0, 0, 0))
     draw = ImageDraw.Draw(tile)
-    font_path = r"C:\Windows\Fonts\arialbd.ttf"
-    if not os.path.isfile(font_path):
-        font_path = r"C:\Windows\Fonts\arial.ttf"
     try:
-        font = ImageFont.truetype(font_path, 36) if os.path.isfile(font_path) else ImageFont.load_default()
+        import documentos_export as _docex
+        font = _docex._load_pil_font(36, bold=True)
     except Exception:
-        font = ImageFont.load_default()
+        font_path = r"C:\Windows\Fonts\arialbd.ttf"
+        if not os.path.isfile(font_path):
+            font_path = r"C:\Windows\Fonts\arial.ttf"
+        try:
+            if os.path.isfile(font_path):
+                font = ImageFont.truetype(font_path, 36)
+            else:
+                try:
+                    font = ImageFont.load_default(size=36)
+                except TypeError:
+                    font = ImageFont.load_default()
+        except Exception:
+            try:
+                font = ImageFont.load_default(size=36)
+            except TypeError:
+                font = ImageFont.load_default()
 
     tw = draw.textlength(txt, font=font) if hasattr(draw, "textlength") else len(txt) * 18
     step_x = int(max(360, tw + 150))

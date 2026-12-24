@@ -681,7 +681,8 @@ export async function gerarOrcamentoAPI(projeto, formato) {
       return { ok: false, error: ej.error || "Falha ao gerar orçamento." };
     }
     const blob = await resp.blob();
-    const fn = extractFilenameFromHeader(resp, `Orcamento.${formato}`);
+    const fallbackName = formato === "custos_pdf" ? "Custos_Interno.pdf" : `Orcamento.${formato}`;
+    const fn = extractFilenameFromHeader(resp, fallbackName);
     triggerBlobDownload(blob, fn);
     return { ok: true, cloudDownload: true, filename: fn };
   }

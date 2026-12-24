@@ -1601,6 +1601,12 @@ class EditorHandler(BaseHTTPRequestHandler):
                 data_orc = orc.get("data") or ""
                 resultados = []
 
+                if formato == "custos_pdf":
+                    pdf_b = docexp.gerar_custos_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Custos Interno", ".pdf", data_orc, str(proj_dir), cfg)
+                    res["formato"] = "custos_pdf"
+                    resultados.append(res)
+
                 if formato in ("pdf", "ambos"):
                     pdf_b = docexp.gerar_orcamento_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
                     res = docexp.salvar_local_e_drive(pdf_b, cliente, "Orçamento", ".pdf", data_orc, str(proj_dir), cfg)
