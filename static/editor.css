@@ -2641,6 +2641,80 @@ label.fld {
   gap: 8px;
 }
 
+.orc-trocar-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+.orc-trocar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.orc-trocar-chips-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.orc-trocar-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.orc-trocar-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+.orc-trocar-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.orc-trocar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.orc-trocar-obs-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.orc-trocar-status {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex: 1;
+  min-width: 140px;
+}
+.orc-trocar-status.is-found { color: #1E6B40; font-weight: 600; }
+.orc-trocar-status.is-empty { color: #9A4A10; font-weight: 600; }
+.orc-trocar-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 600px) {
+  .orc-trocar-grid { grid-template-columns: 1fr; }
+}
+
 /* ==========================================================================
    Gestão: Barra Lateral, Controle de Comissões & Atividades (estilo Monday)
    ========================================================================== */

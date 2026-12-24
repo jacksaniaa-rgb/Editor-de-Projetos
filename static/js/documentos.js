@@ -1059,6 +1059,212 @@ function getValorFinalContrato() {
   return round2(parseNumBR(con.valorFinal));
 }
 
+// =============================================================================
+// Troca rápida de cor / texto em todos os ambientes do Orçamento
+// =============================================================================
+
+const _CORES_MDF_CONHECIDAS = [
+  "louro freijó", "freijó nacional", "cinza sagrado", "cinza cristal",
+  "reflecta bronze", "reflecta fumê", "branco tx", "off white",
+  "cromato", "grafito", "grafite", "arenza", "freijó", "branco",
+  "nero", "preto", "gianduia", "fendi", "cinza", "carvalho",
+  "nogueira", "champagne", "titânio", "cristallo", "areia",
+  "linho", "nude", "bege", "bronze", "dourado", "cobre",
+  "reflecta", "fumê", "incolor", "canelado", "ripado"
+];
+
+const _STOPWORDS_COR = new Set([
+  "com", "em", "e", "de", "da", "do", "das", "dos", "para", "no", "na",
+  "nas", "nos", "ou", "por", "portas", "porta", "corpo", "tamponamento",
+  "frentes", "frente", "interno", "interna", "externo", "externa",
+  "gavetas", "gaveta", "painel", "nichos", "nicho", "prateleiras", "prateleira",
+  "mdf", "mm", "sem", "ate", "até", "mais", "tipo", "modelo", "aluminio", "alumínio"
+]);
+
+function _normalizarSemAcentoComMapa(str) {
+  const s = String(str || "");
+  let norm = "";
+  const map = [];
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const decomp = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    for (let j = 0; j < decomp.length; j++) {
+      norm += decomp[j];
+      map.push([i, i + 1]);
+    }
+  }
+  return { norm, map };
+}
+
+function _ehLetraOuNumUnicode(ch) {
+  if (!ch) return false;
+  return /[\p{L}\p{N}]/u.test(ch);
+}
+
+function _encontrarOcorrenciasTermo(texto, termoDe) {
+  const orig = String(texto || "");
+  const termo = String(termoDe || "").trim();
+  if (!orig || !termo) return [];
+  const { norm: normTxt, map } = _normalizarSemAcentoComMapa(orig);
+  const { norm: normTermo } = _normalizarSemAcentoComMapa(termo);
+  if (!normTermo) return [];
+
+  const hits = [];
+  let pos = 0;
+  while (pos <= normTxt.length - normTermo.length) {
+    const idx = normTxt.indexOf(normTermo, pos);
+    if (idx < 0) break;
+    const endIdx = idx + normTermo.length;
+    const origStart = map[idx][0];
+    const origEnd = map[endIdx - 1][1];
+    const prevCh = origStart > 0 ? orig[origStart - 1] : "";
+    const nextCh = origEnd < orig.length ? orig[origEnd] : "";
+    if (!_ehLetraOuNumUnicode(prevCh) && !_ehLetraOuNumUnicode(nextCh)) {
+      hits.push([origStart, origEnd]);
+      pos = endIdx;
+    } else {
+      pos = idx + 1;
+    }
+  }
+  return hits;
+}
+
+function _aplicarCapitalizacao(origTrecho, termoPara) {
+  const repl = String(termoPara ?? "");
+  if (!origTrecho || !repl) return repl;
+  const letras = origTrecho.match(/\p{L}/gu) || [];
+  if (letras.length > 0 && origTrecho === origTrecho.toUpperCase() && origTrecho !== origTrecho.toLowerCase()) {
+    return repl.toUpperCase();
+  }
+  if (origTrecho[0] === origTrecho[0].toUpperCase() && origTrecho[0] !== origTrecho[0].toLowerCase()) {
+    return repl[0].toUpperCase() + repl.slice(1);
+  }
+  return repl;
+}
+
+export function detectarCoresNoOrcamento(itens) {
+  const counts = new Map();
+  const labels = new Map();
+  const registrar = (candRaw) => {
+    const limpo = String(candRaw || "").replace(/^[\s.,;:/\-()]+|[\s.,;:/\-()]+$/g, "").trim();
+    if (!limpo || limpo.length < 3) return;
+    const key = limpo.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    if (!key || _STOPWORDS_COR.has(key) || /^\d+$/.test(key)) return;
+    counts.set(key, (counts.get(key) || 0) + 1);
+    if (!labels.has(key)) labels.set(key, limpo);
+  };
+
+  for (const it of (itens || [])) {
+    const fontes = [String(it?.descricao || ""), String(it?.ambiente || "")];
+    for (const txt of fontes) {
+      if (!txt) continue;
+      // 1) Padrões explicitados após "padrão ..." ou "cor ..."
+      const rePad = /\b(?:padr[aã]o|cor)\s+([\p{L}]+(?:\s+[\p{L}]+)?)/giu;
+      let m;
+      while ((m = rePad.exec(txt)) !== null) {
+        const words = m[1].trim().split(/\s+/).filter(Boolean);
+        while (words.length > 0) {
+          const wLow = words[words.length - 1].normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+          if (_STOPWORDS_COR.has(wLow)) words.pop();
+          else break;
+        }
+        if (words.length > 0) registrar(words.join(" "));
+      }
+      // 2) Vocabulário comum de cores/padrões MDF
+      for (const cor of _CORES_MDF_CONHECIDAS) {
+        const hits = _encontrarOcorrenciasTermo(txt, cor);
+        if (hits.length > 0) {
+          const trecho = txt.slice(hits[0][0], hits[0][1]);
+          const key = cor.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+          if (!labels.has(key)) labels.set(key, trecho);
+          counts.set(key, (counts.get(key) || 0) + hits.length);
+        }
+      }
+    }
+  }
+
+  // Evita sugerir termos de 1 palavra já fortemente cobertos por uma frase composta com o mesmo peso
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 10)
+    .map(([k]) => labels.get(k));
+}
+
+export function contarOcorrenciasTextoOrcamento(orc, termoDe, incluirObs = false) {
+  const termo = String(termoDe || "").trim();
+  if (!orc || !termo) return { totalOcorrencias: 0, totalAmbientes: 0, totalObs: 0 };
+  let totalOcorrencias = 0;
+  let totalAmbientes = 0;
+  let totalObs = 0;
+
+  for (const it of (orc.itens || [])) {
+    const hits = _encontrarOcorrenciasTermo(it?.descricao || "", termo);
+    if (hits.length > 0) {
+      totalAmbientes += 1;
+      totalOcorrencias += hits.length;
+    }
+  }
+  if (incluirObs) {
+    for (const ob of (orc.obsItens || [])) {
+      const hits = _encontrarOcorrenciasTermo(ob?.texto || "", termo);
+      if (hits.length > 0) {
+        totalObs += 1;
+        totalOcorrencias += hits.length;
+      }
+    }
+  }
+  return { totalOcorrencias, totalAmbientes, totalObs };
+}
+
+export function substituirTextoEmOrcamento(orc, termoDe, termoPara, incluirObs = false) {
+  const termo = String(termoDe || "").trim();
+  const para = String(termoPara ?? "");
+  const backupItens = cloneJson(orc?.itens || []);
+  const backupObs = cloneJson(orc?.obsItens || []);
+  if (!orc || !termo) {
+    return { totalOcorrencias: 0, totalAmbientes: 0, totalObs: 0, backupItens, backupObs };
+  }
+
+  const substituirStr = (txt) => {
+    const orig = String(txt || "");
+    const hits = _encontrarOcorrenciasTermo(orig, termo);
+    if (!hits.length) return { texto: orig, count: 0 };
+    let out = "";
+    let cursor = 0;
+    for (const [s, e] of hits) {
+      out += orig.slice(cursor, s);
+      out += _aplicarCapitalizacao(orig.slice(s, e), para);
+      cursor = e;
+    }
+    out += orig.slice(cursor);
+    return { texto: out, count: hits.length };
+  };
+
+  let totalOcorrencias = 0;
+  let totalAmbientes = 0;
+  let totalObs = 0;
+
+  for (const it of (orc.itens || [])) {
+    const res = substituirStr(it?.descricao || "");
+    if (res.count > 0) {
+      it.descricao = res.texto;
+      totalAmbientes += 1;
+      totalOcorrencias += res.count;
+    }
+  }
+  if (incluirObs) {
+    for (const ob of (orc.obsItens || [])) {
+      const res = substituirStr(ob?.texto || "");
+      if (res.count > 0) {
+        ob.texto = res.texto;
+        totalObs += 1;
+        totalOcorrencias += res.count;
+      }
+    }
+  }
+  return { totalOcorrencias, totalAmbientes, totalObs, backupItens, backupObs };
+}
+
 function getBannerPreviewHtml(prefixoCnpj = false) {
   const emp = state.config?.empresa || {};
   const apPad = state.config?.apresentacaoPadrao || {};
@@ -1267,8 +1473,34 @@ export function renderOrcamento() {
             <div class="doc-card-head">
               <span>Ambientes / Itens (<span id="orc-itens-count">${orc.itens.length}</span>) <span class="pill-tag pill-ok" style="margin-left:6px;text-transform:none;">Compartilhado com Contrato</span></span>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-trocar-cor" title="Trocar rapidamente o nome de uma cor ou palavra em todos os ambientes">${iconSvg("sparkles")}<span>Trocar cor / texto</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-add-extra" title="Adicionar linha de serviço avulso (ex.: Montagem e desmontagem)">${iconSvg("plus")}<span>Serviço Extra</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-add-item">${iconSvg("plus")}<span>Adicionar Item</span></button>
+              </div>
+            </div>
+            <div id="orc-trocar-box" class="orc-trocar-box" style="display:none;">
+              <div class="orc-trocar-chips" id="orc-trocar-chips"></div>
+              <div class="orc-trocar-grid">
+                <label class="fld">
+                  <span>De (cor ou texto atual)</span>
+                  <input type="text" id="orc-trocar-de" placeholder="Ex.: cromato">
+                </label>
+                <label class="fld">
+                  <span>Para (nova cor ou texto)</span>
+                  <input type="text" id="orc-trocar-para" placeholder="Ex.: grafito">
+                </label>
+              </div>
+              <div class="orc-trocar-foot">
+                <label class="orc-trocar-obs-lbl">
+                  <input type="checkbox" id="orc-trocar-obs">
+                  <span>Incluir Observações (Obs:)</span>
+                </label>
+                <span id="orc-trocar-status" class="orc-trocar-status">Digite a cor ou texto que deseja trocar</span>
+                <div class="orc-trocar-btns">
+                  <button type="button" class="btn-outline btn-xs" id="orc-trocar-undo" style="display:none;">Desfazer</button>
+                  <button type="button" class="btn-outline btn-xs" id="orc-trocar-close">Fechar</button>
+                  <button type="button" class="btn-primary btn-xs" id="orc-trocar-apply">Trocar em tudo</button>
+                </div>
               </div>
             </div>
             <div id="orc-itens-list" style="display:flex;flex-direction:column;gap:10px;"></div>
@@ -1885,6 +2117,133 @@ export function renderOrcamento() {
       quantidade: 1
     });
     renderItensList(); updateOrcPreview(); touchProjeto();
+  });
+
+  // Troca rápida de cor / texto em todos os ambientes do orçamento
+  const trocarBox = document.getElementById("orc-trocar-box");
+  const trocarChips = document.getElementById("orc-trocar-chips");
+  const trocarDe = document.getElementById("orc-trocar-de");
+  const trocarPara = document.getElementById("orc-trocar-para");
+  const trocarObs = document.getElementById("orc-trocar-obs");
+  const trocarStatus = document.getElementById("orc-trocar-status");
+  const trocarUndo = document.getElementById("orc-trocar-undo");
+  let lastReplaceBackup = null;
+
+  const updateTrocarStatus = () => {
+    if (!trocarStatus) return;
+    const de = (trocarDe?.value || "").trim();
+    if (!de) {
+      trocarStatus.textContent = "Digite a cor ou texto que deseja trocar";
+      trocarStatus.classList.remove("is-found", "is-empty");
+      return;
+    }
+    const { totalOcorrencias, totalAmbientes, totalObs } = contarOcorrenciasTextoOrcamento(orc, de, !!trocarObs?.checked);
+    if (totalOcorrencias === 0) {
+      trocarStatus.textContent = `Não encontrado "${de}" no orçamento`;
+      trocarStatus.classList.remove("is-found");
+      trocarStatus.classList.add("is-empty");
+      return;
+    }
+    const partes = [];
+    if (totalAmbientes > 0) partes.push(`${totalAmbientes} ${totalAmbientes === 1 ? "ambiente" : "ambientes"}`);
+    if (totalObs > 0) partes.push(`${totalObs} obs.`);
+    trocarStatus.textContent = `Encontrado em ${partes.join(" e ")} (${totalOcorrencias} ${totalOcorrencias === 1 ? "ocorrência" : "ocorrências"})`;
+    trocarStatus.classList.add("is-found");
+    trocarStatus.classList.remove("is-empty");
+  };
+
+  const renderTrocarChips = () => {
+    if (!trocarChips) return;
+    const cores = detectarCoresNoOrcamento(orc.itens);
+    if (!cores.length) {
+      trocarChips.style.display = "none";
+      trocarChips.innerHTML = "";
+      return;
+    }
+    trocarChips.style.display = "flex";
+    trocarChips.innerHTML = `<span class="orc-trocar-chips-lbl">Cores no orçamento:</span>` +
+      cores.map(c => `<button type="button" class="orc-trocar-chip" data-cor="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("");
+    trocarChips.querySelectorAll(".orc-trocar-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (trocarDe) trocarDe.value = btn.dataset.cor || "";
+        updateTrocarStatus();
+        trocarPara?.focus();
+      });
+    });
+  };
+
+  const executarTrocaCor = () => {
+    const de = (trocarDe?.value || "").trim();
+    const para = (trocarPara?.value ?? "").trim();
+    const inclObs = !!trocarObs?.checked;
+    if (!de) {
+      emit("toast", { msg: "Digite a cor ou texto atual que deseja trocar.", type: "warn" });
+      trocarDe?.focus();
+      return;
+    }
+    const prev = contarOcorrenciasTextoOrcamento(orc, de, inclObs);
+    if (prev.totalOcorrencias === 0) {
+      emit("toast", { msg: `Não encontrei "${de}" no orçamento.`, type: "warn" });
+      updateTrocarStatus();
+      return;
+    }
+    salvarRevisaoAutomaticaSeMudou(`Antes de trocar "${de}" → "${para}"`);
+    const res = substituirTextoEmOrcamento(orc, de, para, inclObs);
+    lastReplaceBackup = { itens: res.backupItens, obsItens: res.backupObs, de, para };
+    if (trocarUndo) trocarUndo.style.display = "inline-flex";
+    renderItensList();
+    renderObsList();
+    updateOrcPreview();
+    renderTrocarChips();
+    updateTrocarStatus();
+    touchProjeto();
+    const locMsg = res.totalAmbientes > 0
+      ? `${res.totalAmbientes} ${res.totalAmbientes === 1 ? "ambiente" : "ambientes"}`
+      : `${res.totalObs} obs.`;
+    emit("toast", {
+      msg: `Trocado "${de}" → "${para}" em ${locMsg} (${res.totalOcorrencias} ${res.totalOcorrencias === 1 ? "ocorrência" : "ocorrências"}). O Contrato também foi atualizado.`,
+      type: "ok"
+    });
+  };
+
+  document.getElementById("orc-btn-trocar-cor")?.addEventListener("click", () => {
+    if (!trocarBox) return;
+    const aberto = trocarBox.style.display !== "none";
+    if (aberto) {
+      trocarBox.style.display = "none";
+    } else {
+      trocarBox.style.display = "flex";
+      renderTrocarChips();
+      updateTrocarStatus();
+      trocarDe?.focus();
+    }
+  });
+  document.getElementById("orc-trocar-close")?.addEventListener("click", () => {
+    if (trocarBox) trocarBox.style.display = "none";
+  });
+  trocarDe?.addEventListener("input", updateTrocarStatus);
+  trocarObs?.addEventListener("change", updateTrocarStatus);
+  trocarPara?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      executarTrocaCor();
+    }
+  });
+  document.getElementById("orc-trocar-apply")?.addEventListener("click", executarTrocaCor);
+  trocarUndo?.addEventListener("click", () => {
+    if (!lastReplaceBackup) return;
+    orc.itens = cloneJson(lastReplaceBackup.itens);
+    orc.obsItens = cloneJson(lastReplaceBackup.obsItens);
+    const { de, para } = lastReplaceBackup;
+    lastReplaceBackup = null;
+    trocarUndo.style.display = "none";
+    renderItensList();
+    renderObsList();
+    updateOrcPreview();
+    renderTrocarChips();
+    updateTrocarStatus();
+    touchProjeto();
+    emit("toast", { msg: `Troca "${de}" → "${para}" desfeita.`, type: "ok" });
   });
   document.getElementById("orc-btn-puxar-ap")?.addEventListener("click", () => {
     const res = puxarAmbientesDaApresentacao(false);
