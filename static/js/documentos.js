@@ -629,12 +629,20 @@ export function ensureDocStructures() {
     orc.obsItens = cloneJson(cfg.orcamentoPadrao?.obsItens || []);
   }
   if (!orc.margemPadrao || typeof orc.margemPadrao !== "object") {
-    orc.margemPadrao = { etapas: 2, pct: 12 };
-  } else {
+    orc.margemPadrao = { pct1: 12, pct2: 12 };
+  } else if (orc.margemPadrao.pct1 === undefined) {
+    // Migração suave do formato antigo { etapas, pct }
     const et = parseInt(orc.margemPadrao.etapas, 10);
     const pc = parseNumBR(orc.margemPadrao.pct);
-    orc.margemPadrao.etapas = Number.isFinite(et) ? Math.max(0, Math.min(6, et)) : 2;
-    orc.margemPadrao.pct = Number.isFinite(pc) && pc >= 0 ? pc : 12;
+    const pBase = Number.isFinite(pc) && pc >= 0 ? pc : 12;
+    if (et === 0) orc.margemPadrao = { pct1: 0, pct2: 0 };
+    else if (et === 1) orc.margemPadrao = { pct1: pBase, pct2: 0 };
+    else orc.margemPadrao = { pct1: pBase, pct2: pBase };
+  } else {
+    const p1 = parseNumBR(orc.margemPadrao.pct1);
+    const p2 = parseNumBR(orc.margemPadrao.pct2);
+    orc.margemPadrao.pct1 = Number.isFinite(p1) && p1 >= 0 ? p1 : 12;
+    orc.margemPadrao.pct2 = Number.isFinite(p2) && p2 >= 0 ? p2 : 0;
   }
   if (!Array.isArray(orc.historico)) {
     orc.historico = [];
@@ -690,29 +698,36 @@ let orcSubView = "cliente"; // 'cliente' | 'custos'
 
 function getMargemPadraoOrc() {
   const mp = state.projeto?.orcamento?.margemPadrao;
-  if (!mp || typeof mp !== "object") return { etapas: 2, pct: 12 };
-  const et = parseInt(mp.etapas, 10);
-  const pc = parseNumBR(mp.pct);
+  if (!mp || typeof mp !== "object") return { pct1: 12, pct2: 12 };
+  if (mp.pct1 === undefined && mp.etapas !== undefined) {
+    const et = parseInt(mp.etapas, 10);
+    const pc = parseNumBR(mp.pct);
+    const pBase = Number.isFinite(pc) && pc >= 0 ? pc : 12;
+    if (et === 0) return { pct1: 0, pct2: 0 };
+    if (et === 1) return { pct1: pBase, pct2: 0 };
+    return { pct1: pBase, pct2: pBase };
+  }
+  const p1 = parseNumBR(mp.pct1);
+  const p2 = parseNumBR(mp.pct2);
   return {
-    etapas: Number.isFinite(et) ? Math.max(0, Math.min(6, et)) : 2,
-    pct: Number.isFinite(pc) && pc >= 0 ? pc : 12
+    pct1: Number.isFinite(p1) && p1 >= 0 ? p1 : 12,
+    pct2: Number.isFinite(p2) && p2 >= 0 ? p2 : 0
   };
 }
 
-function calcMdfComMargem(bruto, etapas, pct) {
+function calcMdfComMargem(bruto, pct1, pct2 = 0) {
   let v = Math.max(0, parseNumBR(bruto));
-  const n = Math.max(0, Math.min(6, parseInt(etapas, 10) || 0));
-  const p = Math.max(0, parseNumBR(pct));
-  for (let i = 0; i < n; i++) {
-    v = round2(v * (1 + p / 100));
-  }
+  const p1 = Math.max(0, parseNumBR(pct1));
+  const p2 = Math.max(0, parseNumBR(pct2));
+  if (p1 > 0) v = round2(v * (1 + p1 / 100));
+  if (p2 > 0) v = round2(v * (1 + p2 / 100));
   return round2(v);
 }
 
-function calcFatorMargemInfo(etapas, pct) {
-  const n = Math.max(0, Math.min(6, parseInt(etapas, 10) || 0));
-  const p = Math.max(0, parseNumBR(pct));
-  const fator = Math.pow(1 + p / 100, n);
+function calcFatorMargemInfo(pct1, pct2 = 0) {
+  const p1 = Math.max(0, parseNumBR(pct1));
+  const p2 = Math.max(0, parseNumBR(pct2));
+  const fator = (1 + p1 / 100) * (1 + p2 / 100);
   const pctTotal = (fator - 1) * 100;
   return {
     fator,
@@ -721,17 +736,35 @@ function calcFatorMargemInfo(etapas, pct) {
   };
 }
 
+function formatMargemLabel(pct1, pct2 = 0) {
+  const p1 = Math.max(0, parseNumBR(pct1));
+  const p2 = Math.max(0, parseNumBR(pct2));
+  const fmt = (n) => Number.isInteger(n) ? String(n) : String(n).replace(".", ",");
+  if (p1 === 0 && p2 === 0) return "Sem (0%)";
+  if (p2 === 0) return `${fmt(p1)}%`;
+  if (p1 === 0) return `${fmt(p2)}%`;
+  return `${fmt(p1)}% + ${fmt(p2)}%`;
+}
+
 function getMargemItem(it) {
   const padrao = getMargemPadraoOrc();
-  const hasCustom = it && it.margemEtapas !== undefined && it.margemEtapas !== null && String(it.margemEtapas).trim() !== "";
-  if (hasCustom) {
-    const et = Math.max(0, Math.min(6, parseInt(it.margemEtapas, 10) || 0));
+  if (it && it.margemPct1 !== undefined && it.margemPct1 !== null && String(it.margemPct1).trim() !== "") {
+    return {
+      pct1: Math.max(0, parseNumBR(it.margemPct1)),
+      pct2: Math.max(0, parseNumBR(it.margemPct2 || 0)),
+      herdada: false
+    };
+  }
+  if (it && it.margemEtapas !== undefined && it.margemEtapas !== null && String(it.margemEtapas).trim() !== "") {
+    const et = Math.max(0, parseInt(it.margemEtapas, 10) || 0);
     const pc = (it.margemPct !== undefined && it.margemPct !== null && String(it.margemPct).trim() !== "")
       ? Math.max(0, parseNumBR(it.margemPct))
-      : padrao.pct;
-    return { etapas: et, pct: pc, herdada: false };
+      : padrao.pct1;
+    if (et === 0) return { pct1: 0, pct2: 0, herdada: false };
+    if (et === 1) return { pct1: pc, pct2: 0, herdada: false };
+    return { pct1: pc, pct2: pc, herdada: false };
   }
-  return { etapas: padrao.etapas, pct: padrao.pct, herdada: true };
+  return { pct1: padrao.pct1, pct2: padrao.pct2, herdada: true };
 }
 
 function agoraDataHoraBR() {
@@ -844,8 +877,8 @@ function recalcularValorItem(it) {
 
   if (hasMdfBruto) {
     mdfBruto = Math.max(0, parseNumBR(it.valorMdfBruto));
-    mdf1x = calcMdfComMargem(mdfBruto, 1, m.pct);
-    mdfComMargem = calcMdfComMargem(mdfBruto, m.etapas, m.pct);
+    mdf1x = calcMdfComMargem(mdfBruto, m.pct1, 0);
+    mdfComMargem = calcMdfComMargem(mdfBruto, m.pct1, m.pct2);
     it.valorMarcenaria = mdfComMargem;
   } else {
     mdfEmpty = String(it.valorMarcenaria ?? "").trim() === "";
@@ -925,13 +958,13 @@ function calcResumoInternoOrcamento() {
 
     const m = getMargemItem(it);
     const base = hasMdfBruto
-      ? calcMdfComMargem(it.valorMdfBruto, m.etapas, m.pct)
+      ? calcMdfComMargem(it.valorMdfBruto, m.pct1, m.pct2)
       : (it.valorMarcenaria !== undefined
         ? Math.max(0, parseNumBR(it.valorMarcenaria))
         : Math.max(0, parseNumBR(it.valor) - c.totalAcessorios));
 
     const brutoLine = hasMdfBruto ? Math.max(0, parseNumBR(it.valorMdfBruto)) : base;
-    const mdf1xLine = hasMdfBruto ? calcMdfComMargem(it.valorMdfBruto, 1, m.pct) : base;
+    const mdf1xLine = hasMdfBruto ? calcMdfComMargem(it.valorMdfBruto, m.pct1, 0) : base;
     const calcLine = round2(base + c.totalAcessorios);
     const com1xLine = round2(mdf1xLine + c.totalAcessorios);
     const finalLine = parseNumBR(it.valor);
@@ -960,8 +993,9 @@ function calcResumoInternoOrcamento() {
   const folga1xPct = (folga1xReais !== null && totalGeral > 0) ? round2((folga1xReais / totalGeral) * 100) : null;
 
   return {
-    pctBase: mp.pct,
-    etapasBase: mp.etapas,
+    pctBase: mp.pct1,
+    pct2Base: mp.pct2,
+    margemLabel: formatMargemLabel(mp.pct1, mp.pct2),
     totalMdf: round2(totalMdf),
     totalMdfBruto: round2(totalMdfBruto),
     totalMdf1x: round2(totalMdf1x),
@@ -2055,24 +2089,27 @@ function formatPctBR(v, dec = 1) {
 }
 
 function buildFinalCellSubInfo(res) {
+  const p1Str = formatPctBR(res.margem.pct1, 0);
   if (!res.isManual) {
     if (res.mdfBruto !== null && res.folga1xReais !== null && res.valorFinal > 0) {
       return {
         cls: "orc-cell-sub",
-        html: `Auto · Desc. até 1×${formatPctBR(res.margem.pct, 0)}%: ${formatPctBR(res.folga1xPct)}%`
+        html: res.margem.pct2 > 0
+          ? `Auto · Desc. até ${p1Str}%: ${formatPctBR(res.folga1xPct)}%`
+          : `Auto (${formatMargemLabel(res.margem.pct1, res.margem.pct2)})`
       };
     }
     return { cls: "orc-cell-sub", html: "Automático" };
   }
   if (res.extraPctSobre1x !== null) {
     const abaixoPadrao = res.folgaPadraoReais < -0.01;
-    const eqTxt = `${formatPctBR(res.margem.pct, 0)}% + ${res.extraPctSobre1x >= 0 ? "" : ""}${formatPctBR(res.extraPctSobre1x)}%`;
+    const eqTxt = `${p1Str}% + ${formatPctBR(res.extraPctSobre1x)}%`;
     const folgaTxt = abaixoPadrao
       ? `Abaixo padrão: ${formatarBRL(res.folgaPadraoReais)}`
       : `Folga padrão: ${formatarBRL(res.folgaPadraoReais)} (${formatPctBR(res.folgaPadraoPct)}%)`;
     return {
       cls: `orc-cell-sub ${abaixoPadrao ? "below" : "manual"}`,
-      html: `Manual · <b>${eqTxt}</b><br><span style="font-weight:500;">${folgaTxt} · até 1×${formatPctBR(res.margem.pct, 0)}%: ${formatPctBR(res.folga1xPct)}%</span>`
+      html: `Manual · <b>${eqTxt}</b><br><span style="font-weight:500;">${folgaTxt} · até ${p1Str}%: ${formatPctBR(res.folga1xPct)}%</span>`
     };
   }
   const diffReais = round2(res.valorFinal - res.valorCalculado);
@@ -2098,12 +2135,12 @@ function buildDescMeterHtml(r) {
         <strong id="oc-dm-eq">${eqHtml}</strong>
       </div>
       <div class="orc-desc-item ${padNeg ? "is-neg" : ""}">
-        <span>Folga até o padrão (${r.etapasBase}×${pctStr}%)</span>
+        <span>Folga até o padrão (${r.margemLabel})</span>
         <strong id="oc-dm-padrao">${formatarBRL(r.folgaPadraoReais)} (${formatPctBR(r.folgaPadraoPct)}%)</strong>
       </div>
       ${r.folga1xReais !== null ? `
       <div class="orc-desc-item ${x1Neg ? "is-neg" : "is-ok"}">
-        <span>Desconto limite até 1×${pctStr}%</span>
+        <span>Desconto limite até ${pctStr}%</span>
         <strong id="oc-dm-1x">${formatarBRL(r.folga1xReais)} (${formatPctBR(r.folga1xPct)}%)</strong>
       </div>` : ""}
     </div>`;
@@ -2111,7 +2148,7 @@ function buildDescMeterHtml(r) {
 
 function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
   const mp = getMargemPadraoOrc();
-  const fInfo = calcFatorMargemInfo(mp.etapas, mp.pct);
+  const fInfo = calcFatorMargemInfo(mp.pct1, mp.pct2);
   const resumo = calcResumoInternoOrcamento();
   const ledPadrao = getValorLedMetroPadrao();
 
@@ -2128,8 +2165,8 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
       const mdfAtualHint = !hasBruto && parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) > 0
         ? `atual: ${formatarBRL(parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor))}`
         : "";
-      const mdfComM = hasBruto ? calcMdfComMargem(it.valorMdfBruto, m.etapas, m.pct) : Math.max(0, parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) - (it.valorMarcenaria !== undefined ? 0 : ac.totalAcessorios));
-      const mdf1x = hasBruto ? calcMdfComMargem(it.valorMdfBruto, 1, m.pct) : null;
+      const mdfComM = hasBruto ? calcMdfComMargem(it.valorMdfBruto, m.pct1, m.pct2) : Math.max(0, parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) - (it.valorMarcenaria !== undefined ? 0 : ac.totalAcessorios));
+      const mdf1x = hasBruto ? calcMdfComMargem(it.valorMdfBruto, m.pct1, 0) : null;
       const calcTotal = round2(mdfComM + ac.totalAcessorios);
       const totalCom1x = mdf1x !== null ? round2(mdf1x + ac.totalAcessorios) : null;
       const isManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
@@ -2153,7 +2190,8 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
         isManual,
         valorFinal: finalNum
       });
-      const selVal = m.herdada ? "padrao" : String(m.etapas);
+      const selVal = m.herdada ? "padrao" : `${m.pct1}|${m.pct2}`;
+      const padLbl = formatMargemLabel(mp.pct1, mp.pct2);
       const extrasArr = Array.isArray(acObj.extras) ? acObj.extras : [];
       const extraSingleStr = extrasArr.length === 1 && extrasArr[0].valor !== "" && extrasArr[0].valor !== null && extrasArr[0].valor !== undefined
         ? String(extrasArr[0].valor)
@@ -2172,13 +2210,13 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
             <input type="number" step="0.01" min="0" class="orc-c-inp num oc-mdf-bruto" data-idx="${idx}" value="${escapeHtml(mdfBrutoStr)}" placeholder="0,00">
             <div class="orc-cell-sub ${hasBruto ? "ok" : ""}" data-sub="mdf">${hasBruto ? `c/ margem: ${formatarBRL(mdfComM)}` : escapeHtml(mdfAtualHint || "Promob bruto")}</div>
           </td>
-          <td style="min-width:112px;">
+          <td style="min-width:122px;">
             <select class="orc-c-sel oc-margem-sel" data-idx="${idx}" title="Margem composta sobre o MDF deste ambiente">
-              <option value="padrao" ${selVal === "padrao" ? "selected" : ""}>Padrão (${mp.etapas}×${mp.pct}%)</option>
-              <option value="0" ${selVal === "0" ? "selected" : ""}>Sem (0%)</option>
-              <option value="1" ${selVal === "1" ? "selected" : ""}>1× ${mp.pct}%</option>
-              <option value="2" ${selVal === "2" ? "selected" : ""}>2× ${mp.pct}%</option>
-              <option value="3" ${selVal === "3" ? "selected" : ""}>3× ${mp.pct}%</option>
+              <option value="padrao" ${selVal === "padrao" ? "selected" : ""}>Padrão (${escapeHtml(padLbl)})</option>
+              <option value="12|0" ${selVal === "12|0" ? "selected" : ""}>Só 12%</option>
+              <option value="12|10" ${selVal === "12|10" ? "selected" : ""}>12% + 10%</option>
+              <option value="12|12" ${selVal === "12|12" ? "selected" : ""}>12% + 12%</option>
+              <option value="0|0" ${selVal === "0|0" ? "selected" : ""}>Sem (0%)</option>
             </select>
           </td>
           <td style="min-width:96px;">
@@ -2223,15 +2261,21 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
       <div class="doc-card orc-custos-top-card">
         <div class="orc-margem-bar">
           <div class="orc-margem-box">
-            <span>Margem composta sobre o MDF:</span>
-            <input type="number" min="0" max="6" step="1" id="oc-mp-etapas" value="${mp.etapas}" aria-label="Etapas de margem">
-            <span>×</span>
-            <input type="number" min="0" max="100" step="0.5" id="oc-mp-pct" value="${mp.pct}" aria-label="Percentual por etapa">
+            <span>1ª Margem:</span>
+            <input type="number" min="0" max="100" step="0.5" id="oc-mp-pct1" value="${mp.pct1}" aria-label="Primeira margem">
+            <span>%</span>
+            <span style="margin-left:2px;">+ 2ª Margem:</span>
+            <input type="number" min="0" max="100" step="0.5" id="oc-mp-pct2" value="${mp.pct2}" aria-label="Segunda margem">
             <span>%</span>
             <span class="orc-margem-factor" id="oc-mp-factor">= ×${fInfo.fatorStr} (+${fInfo.pctTotalStr}%)</span>
           </div>
-          <div style="font-size:12px;color:var(--text-muted);">LED padrão: <b>${formatarBRL(ledPadrao)}/m</b> · A margem aplica <b>somente no MDF</b> (nunca nos complementos).</div>
+          <div class="orc-margem-presets">
+            <button type="button" class="orc-margem-preset ${mp.pct1 === 12 && mp.pct2 === 0 ? "active" : ""}" data-p1="12" data-p2="0">Só 12%</button>
+            <button type="button" class="orc-margem-preset ${mp.pct1 === 12 && mp.pct2 === 10 ? "active" : ""}" data-p1="12" data-p2="10">12% + 10%</button>
+            <button type="button" class="orc-margem-preset ${mp.pct1 === 12 && mp.pct2 === 12 ? "active" : ""}" data-p1="12" data-p2="12">12% + 12%</button>
+          </div>
         </div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:-6px;">LED padrão: <b>${formatarBRL(ledPadrao)}/m</b> · Juros sobre juros aplicado <b>somente no MDF</b> (nunca nos complementos).</div>
 
         <div class="gestao-kpis">
           <div class="kpi-card">
@@ -2402,30 +2446,36 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
     lastInp?.select();
   });
 
-  // Margem padrão global
+  // Margem padrão global (1ª + 2ª margem independentes)
   const onMargemPadraoChange = () => {
-    const et = Math.max(0, Math.min(6, parseInt(root.querySelector("#oc-mp-etapas")?.value || "0", 10) || 0));
-    const pc = Math.max(0, parseNumBR(root.querySelector("#oc-mp-pct")?.value));
-    orc.margemPadrao = { etapas: et, pct: pc };
-    const fi = calcFatorMargemInfo(et, pc);
+    const p1 = Math.max(0, parseNumBR(root.querySelector("#oc-mp-pct1")?.value));
+    const p2 = Math.max(0, parseNumBR(root.querySelector("#oc-mp-pct2")?.value));
+    orc.margemPadrao = { pct1: p1, pct2: p2 };
+    const fi = calcFatorMargemInfo(p1, p2);
     const fEl = document.getElementById("oc-mp-factor");
     if (fEl) fEl.textContent = `= ×${fi.fatorStr} (+${fi.pctTotalStr}%)`;
+    root.querySelectorAll(".orc-margem-preset").forEach(b => {
+      b.classList.toggle("active", Number(b.dataset.p1) === p1 && Number(b.dataset.p2) === p2);
+    });
+    const newPadLbl = formatMargemLabel(p1, p2);
     orc.itens.forEach((it, idx) => {
       if (it.valorMdfBruto !== undefined && String(it.valorMdfBruto).trim() !== "") {
         syncRowDom(idx, true);
       }
       const sel = root.querySelector(`.oc-margem-sel[data-idx="${idx}"]`);
-      if (sel) {
-        sel.options[0].textContent = `Padrão (${et}×${pc}%)`;
-        if (sel.options[2]) sel.options[2].textContent = `1× ${pc}%`;
-        if (sel.options[3]) sel.options[3].textContent = `2× ${pc}%`;
-        if (sel.options[4]) sel.options[4].textContent = `3× ${pc}%`;
-      }
+      if (sel && sel.options[0]) sel.options[0].textContent = `Padrão (${newPadLbl})`;
     });
     syncCustosFooterAndKpis();
   };
-  root.querySelector("#oc-mp-etapas")?.addEventListener("input", onMargemPadraoChange);
-  root.querySelector("#oc-mp-pct")?.addEventListener("input", onMargemPadraoChange);
+  root.querySelector("#oc-mp-pct1")?.addEventListener("input", onMargemPadraoChange);
+  root.querySelector("#oc-mp-pct2")?.addEventListener("input", onMargemPadraoChange);
+  root.querySelectorAll(".orc-margem-preset").forEach(btn => btn.addEventListener("click", () => {
+    const inp1 = root.querySelector("#oc-mp-pct1");
+    const inp2 = root.querySelector("#oc-mp-pct2");
+    if (inp1) inp1.value = String(btn.dataset.p1);
+    if (inp2) inp2.value = String(btn.dataset.p2);
+    onMargemPadraoChange();
+  }));
 
   // Inputs por linha
   root.querySelectorAll(".oc-tit").forEach(el => el.addEventListener("input", () => {
@@ -2458,12 +2508,15 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
   root.querySelectorAll(".oc-margem-sel").forEach(sel => sel.addEventListener("change", () => {
     const i = Number(sel.dataset.idx);
     const it = orc.itens[i];
+    delete it.margemEtapas;
+    delete it.margemPct;
     if (sel.value === "padrao") {
-      delete it.margemEtapas;
-      delete it.margemPct;
+      delete it.margemPct1;
+      delete it.margemPct2;
     } else {
-      it.margemEtapas = Number(sel.value);
-      it.margemPct = getMargemPadraoOrc().pct;
+      const [p1, p2] = sel.value.split("|").map(Number);
+      it.margemPct1 = Number.isFinite(p1) ? p1 : 12;
+      it.margemPct2 = Number.isFinite(p2) ? p2 : 0;
     }
     syncRowDom(i, true);
   }));

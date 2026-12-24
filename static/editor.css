@@ -3169,6 +3169,29 @@ label.fld {
   font-size: 12px;
   font-weight: 700;
 }
+.orc-margem-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.orc-margem-preset {
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.orc-margem-preset:hover { border-color: var(--accent); color: var(--accent); }
+.orc-margem-preset.active {
+  background: var(--nav-bg);
+  color: #FFFFFF;
+  border-color: var(--nav-bg);
+}
 
 .orc-custos-table {
   width: 100%;
