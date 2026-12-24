@@ -945,8 +945,9 @@ def gerar_orcamento_xlsx(projeto: dict[str, Any], config: dict[str, Any], projec
     for it in itens:
         prefix, body = _split_titulo_desc(it)
         if body:
-            rt = CellRichText(TextBlock(font_bld, f"{prefix} "), TextBlock(font_reg, body))
-            full_len_text = f"{prefix} {body}"
+            sep = "\n" if "\n" in body else " "
+            rt = CellRichText(TextBlock(font_bld, f"{prefix}{sep}"), TextBlock(font_reg, body))
+            full_len_text = f"{prefix}{sep}{body}"
         else:
             rt = CellRichText(TextBlock(font_bld, prefix))
             full_len_text = prefix
@@ -1184,9 +1185,14 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
 
     for it in itens:
         prefix, body = _split_titulo_desc(it)
-        tokens = _tokenize_plain(f"{prefix} ", f_bld)
-        if body:
+        if body and "\n" in body:
+            tokens = _tokenize_plain(prefix, f_bld)
+            tokens.append(("\n", f_bld, False))
             tokens.extend(_tokenize_plain(body, f_reg))
+        else:
+            tokens = _tokenize_plain(f"{prefix} ", f_bld)
+            if body:
+                tokens.extend(_tokenize_plain(body, f_reg))
         wrapped = _wrap_tokens(tokens, col1_w - pad_x * 2, fs_body)
         desc_h = len(wrapped) * lh_body
         rh = max(25.0, desc_h + pad_y * 2)

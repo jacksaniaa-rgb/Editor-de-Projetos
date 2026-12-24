@@ -721,6 +721,34 @@ function calcTotalItensOrcamento() {
 
 const expandedAcessoriosIds = new Set();
 let orcSubView = "cliente"; // 'cliente' | 'custos'
+let orcShowPreview = (() => {
+  try { return localStorage.getItem("ed_orc_show_preview") === "1"; } catch { return false; }
+})();
+
+function autoResizeOrcTextarea(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = Math.max(58, el.scrollHeight + 2) + "px";
+}
+
+function autoResizeAllOrcTextareas() {
+  document.querySelectorAll(".orc-it-desc").forEach(autoResizeOrcTextarea);
+}
+
+function quebrarTextoPorItem(texto) {
+  const s = String(texto || "").replace(/\r\n/g, "\n").trim();
+  if (!s) return "";
+  const linhas = s.split(/\n+/).map(ln => ln.trim()).filter(Boolean);
+  const out = [];
+  for (const ln of linhas) {
+    const quebrada = ln.replace(
+      /(?<!\b(?:Obs|Sr|Sra|Dr|Dra|Pag|Pág|Aprox|Etc|Ref|Art|Num|N))\.\s+(?=[A-ZÀ-ÖØ-Þ])/g,
+      ".\n"
+    );
+    quebrada.split("\n").map(p => p.trim()).filter(Boolean).forEach(p => out.push(p));
+  }
+  return out.join("\n");
+}
 
 function getMargemPadraoOrc() {
   const mp = state.projeto?.orcamento?.margemPadrao;
@@ -1671,6 +1699,7 @@ export function renderOrcamento() {
         </button>
       </div>
       <div class="orc-mode-actions">
+        ${orcSubView === "cliente" ? `<button type="button" class="btn-outline btn-sm ${orcShowPreview ? "is-active" : ""}" id="orc-btn-toggle-preview" title="Mostrar ou ocultar a pré-visualização A4 ao lado">${iconSvg("fileText")}<span>${orcShowPreview ? "Ocultar Prévia A4" : "Ver Prévia A4"}</span></button>` : ""}
         <button type="button" class="btn-outline btn-sm" id="orc-btn-salvar-rev" title="Salva uma foto deste orçamento com data e motivo">${iconSvg("save")}<span>Salvar Revisão</span></button>
         <button type="button" class="btn-outline btn-sm" id="orc-btn-historico" title="Ver, comparar e restaurar versões anteriores">${iconSvg("history")}<span>Histórico (<span id="orc-hist-count">${histCount}</span>)</span></button>
       </div>
@@ -1705,7 +1734,7 @@ export function renderOrcamento() {
       ${heroHtml}
       ${modeBarHtml}
 
-      <div class="doc-columns">
+      <div class="doc-columns ${orcShowPreview ? "" : "doc-columns-full"}">
         <div class="doc-form-col">
           <div class="doc-card">
             <div class="doc-card-head"><span>Dados do Orçamento</span></div>
@@ -1734,6 +1763,7 @@ export function renderOrcamento() {
             <div class="doc-card-head">
               <span>Ambientes / Itens (<span id="orc-itens-count">${orc.itens.length}</span>) <span class="pill-tag pill-ok" style="margin-left:6px;text-transform:none;">Compartilhado com Contrato</span></span>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-quebrar-linhas" title="Coloca cada móvel/frase em uma linha separada (igual ao modelo da Allana)">${iconSvg("list")}<span>Quebrar por item</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-revisar" title="Revisar ortografia, acentuação, crase e pontuação (estilo Word)">${iconSvg("check")}<span>Revisar texto</span><span class="orc-rev-badge" id="orc-rev-badge" style="display:none;">0</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-trocar-cor" title="Trocar rapidamente o nome de uma cor ou palavra em todos os ambientes">${iconSvg("sparkles")}<span>Trocar cor / texto</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-add-extra" title="Adicionar linha de serviço avulso (ex.: Montagem e desmontagem)">${iconSvg("plus")}<span>Serviço Extra</span></button>
@@ -1806,7 +1836,7 @@ export function renderOrcamento() {
           </div>
         </div>
 
-        <div class="doc-preview-col">
+        <div class="doc-preview-col" style="display:${orcShowPreview ? "" : "none"};">
           <div class="doc-preview-card">
             <div class="doc-preview-head">
               <span>Pré-visualização A4</span>
@@ -2088,13 +2118,16 @@ export function renderOrcamento() {
       });
     });
     box.querySelectorAll(".orc-it-desc").forEach(el => {
+      autoResizeOrcTextarea(el);
       el.addEventListener("input", () => {
         const i = Number(el.dataset.idx);
         orc.itens[i].descricao = el.value;
+        autoResizeOrcTextarea(el);
         updateOrcPreview();
         touchProjeto();
       });
     });
+    requestAnimationFrame(() => autoResizeAllOrcTextareas());
     box.querySelectorAll(".orc-ac-toggle").forEach(btn => {
       btn.addEventListener("click", () => {
         const i = Number(btn.dataset.idx);
@@ -2601,6 +2634,42 @@ export function renderOrcamento() {
   };
 
   document.getElementById("orc-btn-revisar")?.addEventListener("click", abrirModalRevisaoTexto);
+  document.getElementById("orc-btn-quebrar-linhas")?.addEventListener("click", () => {
+    let mudados = 0;
+    const novos = (orc.itens || []).map(it => {
+      const orig = String(it.descricao || "");
+      const novo = quebrarTextoPorItem(orig);
+      if (novo !== orig) mudados++;
+      return { it, novo };
+    });
+    if (!mudados) {
+      emit("toast", { msg: "Os ambientes já estão separados por linha.", type: "ok" });
+      return;
+    }
+    salvarRevisaoAutomaticaSeMudou("Antes de separar por item");
+    novos.forEach(({ it, novo }) => { it.descricao = novo; });
+    renderItensList();
+    updateOrcPreview();
+    updateRevBadge();
+    touchProjeto();
+    emit("toast", { msg: `${mudados} ambiente(s) organizado(s) com cada móvel em uma linha!`, type: "ok" });
+  });
+  document.getElementById("orc-btn-toggle-preview")?.addEventListener("click", () => {
+    orcShowPreview = !orcShowPreview;
+    try { localStorage.setItem("ed_orc_show_preview", orcShowPreview ? "1" : "0"); } catch { /* ignore */ }
+    const cols = root.querySelector(".doc-columns");
+    const prevCol = root.querySelector(".doc-preview-col");
+    const btn = document.getElementById("orc-btn-toggle-preview");
+    if (cols) cols.classList.toggle("doc-columns-full", !orcShowPreview);
+    if (prevCol) prevCol.style.display = orcShowPreview ? "" : "none";
+    if (btn) {
+      btn.classList.toggle("is-active", orcShowPreview);
+      const sp = btn.querySelector("span");
+      if (sp) sp.textContent = orcShowPreview ? "Ocultar Prévia A4" : "Ver Prévia A4";
+    }
+    if (orcShowPreview) updateOrcPreview();
+    requestAnimationFrame(() => autoResizeAllOrcTextareas());
+  });
 
   renderItensList();
   renderFormasPagList();
@@ -3793,9 +3862,13 @@ function updateOrcPreview() {
   const total = calcTotalItensOrcamento();
   const rowsHtml = (orc.itens || []).map(it => {
     const { prefix, body } = splitTituloEDescricao(it);
+    const hasNl = body.includes("\n");
+    const cellHtml = hasNl
+      ? `<b>${escapeHtml(prefix)}</b><br>${escapeHtml(body)}`
+      : `<b>${escapeHtml(prefix)}</b> ${escapeHtml(body)}`;
     return `
       <tr>
-        <td><b>${escapeHtml(prefix)}</b> ${escapeHtml(body)}</td>
+        <td class="paper-desc-cell">${cellHtml}</td>
         <td class="paper-num" style="width:112px;">${formatarBRL(parseNumBR(it.valor))}</td>
       </tr>`;
   }).join("");

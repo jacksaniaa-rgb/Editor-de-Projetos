@@ -1267,6 +1267,18 @@ label.fld {
   gap: 20px;
   align-items: start;
 }
+.doc-columns.doc-columns-full {
+  grid-template-columns: 1fr;
+}
+.orc-it-desc {
+  overflow-y: hidden;
+  resize: vertical;
+  min-height: 58px;
+  line-height: 1.48;
+}
+.paper-desc-cell {
+  white-space: pre-line;
+}
 .doc-form-col {
   display: flex;
   flex-direction: column;
