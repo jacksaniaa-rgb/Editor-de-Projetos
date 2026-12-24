@@ -70,6 +70,7 @@ const ativState = {
   loading: false,
   projetosCache: [],
   groupBy: "cliente", // 'cliente' | 'status' | 'empresa'
+  viewMode: (() => { try { return localStorage.getItem("ed_ativ_view_mode") || "cards"; } catch { return "cards"; } })(),
   filtroEmpresa: "todas",
   search: "",
   kpiFilter: "todas", // 'todas' | 'abertas' | 'urgentes' | 'fazendo' | 'atrasadas' | 'concluidas'
@@ -1619,6 +1620,121 @@ function buildAtivListaModalHtml(empOptsAtiv = []) {
     </div>`;
 }
 
+const STATUS_PROGRESS = {
+  a_fazer: 0,
+  urgente: 20,
+  fazendo: 50,
+  aguardando: 75,
+  concluido: 100
+};
+
+function getInitials(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function fmtDiasRestantesNotion(it, hojeStr) {
+  if (it.status === "concluido") {
+    return { text: "Concluído", cls: "is-done" };
+  }
+  if (!it.prazo) {
+    return { text: "Sem prazo definido", cls: "is-muted" };
+  }
+  const pzIso = String(it.prazo).slice(0, 10);
+  const diff = diffDiasISO(hojeStr, pzIso);
+  const dt = fmtPrazoCurto(it.prazo);
+  if (diff === null) return { text: dt, cls: "is-muted" };
+  if (diff < 0) return { text: `${Math.abs(diff)} dia(s) em atraso (${dt})`, cls: "is-late" };
+  if (diff === 0) return { text: `Vence hoje (${dt})`, cls: "is-today" };
+  if (diff === 1) return { text: `1 dia restante (${dt})`, cls: "is-soon" };
+  return { text: `${diff} dias restantes (${dt})`, cls: "is-ok" };
+}
+
+function buildAtivCardsHtml(filtered, hojeStr) {
+  const cardsHtml = filtered.map(it => {
+    const st = STATUS_ATIV[it.status] || STATUS_ATIV.a_fazer;
+    const pr = PRIO_META[it.prioridade] || PRIO_META.media;
+    const empTxt = resolverEmpresaAtividade(it);
+    const empMeta = getEmpresaTagMeta(empTxt);
+    const cliNome = (it.cliente || "").trim() || "Geral / Sem cliente";
+    const accent = empMeta?.color || groupColorFor(cliNome);
+    const isDone = it.status === "concluido";
+    const prog = STATUS_PROGRESS[it.status] ?? 0;
+    const prazoInfo = fmtDiasRestantesNotion(it, hojeStr);
+    const recIso = resolverDataRecebimento(it);
+    let recSub = "";
+    if (recIso) {
+      const dp = !isDone ? diffDiasISO(recIso, hojeStr) : null;
+      const ha = dp !== null && dp >= 0 ? (dp === 0 ? " • hoje" : ` • há ${dp}d`) : "";
+      recSub = `Receb. ${fmtPrazoCurto(recIso)}${ha}`;
+    }
+    const respNome = (it.responsavel || "").trim() || state.cloudMember?.nome || "Sem responsável";
+    const respCor = groupColorFor(respNome);
+    const openProjUrl = it.projeto_id
+      ? (state.cloudMode ? `/?projetoId=${encodeURIComponent(it.projeto_id)}` : `/?projeto=${encodeURIComponent(it.projeto_id)}`)
+      : "";
+
+    return `
+      <article class="notion-card ${isDone ? "is-done" : ""}" style="--card-accent:${escapeHtml(accent)};">
+        <div class="notion-card-cover">
+          <div class="notion-card-monogram" aria-hidden="true">${escapeHtml(getInitials(cliNome))}</div>
+          <button type="button" class="monday-emp-pill ${empMeta ? "" : "is-empty"}" data-id="${escapeHtml(it.id)}" style="${empMeta ? `color:${empMeta.color};background:${empMeta.bg};border-color:${empMeta.border};` : ""}" title="Clique para alternar empresa">
+            ${empMeta ? escapeHtml(empMeta.label) : "Empresa"}
+          </button>
+          <div class="notion-card-cover-acts">
+            <input type="checkbox" class="ativ-done-chk" data-id="${escapeHtml(it.id)}" ${isDone ? "checked" : ""} title="${isDone ? "Reabrir tarefa" : "Marcar como concluída"}">
+            <button type="button" class="notion-icon-btn ativ-edit-btn" data-id="${escapeHtml(it.id)}" title="Editar">${iconSvg("edit")}</button>
+            <button type="button" class="notion-icon-btn is-del ativ-del-btn" data-id="${escapeHtml(it.id)}" title="Excluir">${iconSvg("trash")}</button>
+          </div>
+        </div>
+        <div class="notion-card-body">
+          <div class="notion-card-client">
+            <span class="notion-card-client-name" title="${escapeHtml(cliNome)}">${iconSvg("building")}<span>${escapeHtml(cliNome)}</span></span>
+            ${openProjUrl ? `<a href="${openProjUrl}" class="notion-open-link" title="Abrir cliente">${iconSvg("externalLink")}</a>` : ""}
+          </div>
+          <div class="notion-card-func" title="${escapeHtml(it.titulo || "")}">${escapeHtml(it.titulo || "")}</div>
+          ${it.observacoes ? `<div class="notion-card-obs" title="${escapeHtml(it.observacoes)}">${escapeHtml(it.observacoes)}</div>` : ""}
+          <div class="notion-card-dates">
+            <span class="notion-prazo ${prazoInfo.cls}">${iconSvg("calendar")}<span>${escapeHtml(prazoInfo.text)}</span></span>
+            ${recSub ? `<span class="notion-rec">${escapeHtml(recSub)}</span>` : ""}
+          </div>
+          <div class="notion-card-owner">
+            <span class="notion-avatar" style="background:${escapeHtml(respCor)};">${escapeHtml(getInitials(respNome))}</span>
+            <span class="notion-owner-name">${escapeHtml(respNome)}</span>
+          </div>
+          <div class="notion-card-pills">
+            <button type="button" class="monday-status-pill" data-id="${escapeHtml(it.id)}" style="background:${st.bg};color:${st.color};border-color:${st.bar}55;" title="Clique para mudar o status">
+              <span class="notion-status-dot" style="background:${st.bar};"></span>${escapeHtml(st.label)}
+            </button>
+            <button type="button" class="monday-prio-pill" data-id="${escapeHtml(it.id)}" style="background:${pr.bg};color:${pr.color};" title="Clique para mudar a prioridade">
+              ${escapeHtml(pr.label)}
+            </button>
+          </div>
+          <div class="notion-card-progress" title="Progresso da etapa: ${prog}%">
+            <span class="notion-prog-pct">${prog}%</span>
+            <div class="notion-prog-track"><div class="notion-prog-fill" style="width:${prog}%;background:${st.bar};"></div></div>
+          </div>
+        </div>
+      </article>`;
+  }).join("");
+
+  const emptyHtml = filtered.length === 0
+    ? `<div class="notion-cards-empty">${iconSvg("checkSquare")}<span>Nenhuma pendência com este filtro. Clique em <b>+ Nova pendência</b> ou use a barra acima.</span></div>`
+    : "";
+
+  return `
+    ${emptyHtml}
+    <div class="notion-cards-grid">
+      ${cardsHtml}
+      <button type="button" class="notion-card-add" id="ativ-card-new-btn" title="Adicionar nova pendência">
+        ${iconSvg("plus")}
+        <span>Nova pendência</span>
+      </button>
+    </div>`;
+}
+
 export async function renderAtividades(forceReload = false) {
   const root = document.getElementById("view-atividades");
   if (!root) return;
@@ -1768,7 +1884,9 @@ export async function renderAtividades(forceReload = false) {
                 <input type="checkbox" class="ativ-done-chk" data-id="${escapeHtml(it.id)}" ${isDone ? "checked" : ""} title="${isDone ? "Reabrir tarefa" : "Marcar como concluída"}">
               </td>
               <td class="ativ-tit-col">
-                <div class="ativ-tit">${escapeHtml(it.titulo)}</div>
+                <div class="ativ-tit">
+                  ${ativState.groupBy !== "cliente" && it.cliente ? `<strong style="margin-right:6px;">${escapeHtml(it.cliente)} —</strong>` : ""}${escapeHtml(it.titulo)}
+                </div>
                 ${it.observacoes ? `<div class="sub-note">${escapeHtml(it.observacoes)}</div>` : ""}
               </td>
               ${ativState.groupBy !== "cliente" ? `
@@ -1950,15 +2068,22 @@ export async function renderAtividades(forceReload = false) {
             <input type="checkbox" id="ativ-show-done" ${ativState.showConcluidas ? "checked" : ""}>
             <span>Mostrar concluídas</span>
           </label>
+          <div class="seg-toggle" role="tablist" aria-label="Modo de visualização">
+            <button type="button" class="seg-btn ${ativState.viewMode === "cards" ? "active" : ""}" data-aview="cards" title="Ver como cards quadrados (estilo Notion)">${iconSvg("grid")}<span>Cards</span></button>
+            <button type="button" class="seg-btn ${ativState.viewMode === "tabela" ? "active" : ""}" data-aview="tabela" title="Ver como tabela detalhada">${iconSvg("list")}<span>Tabela</span></button>
+          </div>
+          ${ativState.viewMode === "tabela" ? `
           <div class="seg-toggle">
             <button type="button" class="seg-btn ${ativState.groupBy === "cliente" ? "active" : ""}" data-grp="cliente">Por Cliente</button>
             <button type="button" class="seg-btn ${ativState.groupBy === "status" ? "active" : ""}" data-grp="status">Por Status</button>
             <button type="button" class="seg-btn ${ativState.groupBy === "empresa" ? "active" : ""}" data-grp="empresa">Por Empresa</button>
-          </div>
+          </div>` : ""}
         </div>
       </div>
 
-      <div class="monday-groups-wrap">${groupsHtml}</div>
+      ${ativState.viewMode === "cards"
+        ? buildAtivCardsHtml(filtered, hojeStr)
+        : `<div class="monday-groups-wrap">${groupsHtml}</div>`}
     </div>
     ${buildAtivEditModalHtml()}
     ${buildAtivListaModalHtml(empOptsAtiv)}`;
@@ -2226,6 +2351,20 @@ function wireAtividadesEvents(root) {
     ativState.showConcluidas = e.target.checked;
     if (!e.target.checked && ativState.kpiFilter === "concluidas") ativState.kpiFilter = "todas";
     renderAtividades();
+  });
+
+  root.querySelectorAll("[data-aview]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      ativState.viewMode = btn.dataset.aview === "tabela" ? "tabela" : "cards";
+      try { localStorage.setItem("ed_ativ_view_mode", ativState.viewMode); } catch { /* ignore */ }
+      renderAtividades();
+    });
+  });
+
+  root.querySelector("#ativ-card-new-btn")?.addEventListener("click", () => {
+    const form = document.getElementById("ativ-quick-form");
+    form?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => document.getElementById("ativ-q-titulo")?.focus(), 180);
   });
 
   root.querySelectorAll("[data-grp]").forEach(btn => {

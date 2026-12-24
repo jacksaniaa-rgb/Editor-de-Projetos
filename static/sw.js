@@ -1,5 +1,5 @@
 /* Service Worker minimalista — StudioPlano (network-first para shell estático) */
-const CACHE_NAME = "studioplano-shell-v24";
+const CACHE_NAME = "studioplano-shell-v25";
 const SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
