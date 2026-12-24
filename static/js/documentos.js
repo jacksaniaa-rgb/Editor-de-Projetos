@@ -1280,8 +1280,236 @@ export function createDefaultFormasPagamento() {
       { id: uid("fp"), ativo: true, tipo: "parcelado", parcelas: 8, desc1: 7, desc2: 0 },
       { id: uid("fp"), ativo: true, tipo: "avista", parcelas: 1, desc1: 5, desc2: 7 }
     ],
-    nota: "Pagamento à vista 50% no ato do contrato 50% após a finalização da montagem dos móveis."
+    nota: "Pagamento à vista: 50% no ato do contrato e 50% após a finalização da montagem dos móveis."
   };
+}
+
+// =============================================================================
+// Revisão de Ortografia e Padrão (estilo Word)
+// =============================================================================
+
+const REV_WB_L = "(?<![A-Za-zÀ-ÖØ-öø-ÿ])";
+const REV_WB_R = "(?![A-Za-zÀ-ÖØ-öø-ÿ])";
+
+function _preservarCaixaRevisao(orig, sug, preserveExact = false) {
+  if (preserveExact) return sug;
+  if (!orig || !sug) return sug;
+  if (/^[A-Za-zÀ-ÖØ-öø-ÿ0-9\s\-:.,]+$/.test(orig) && orig === orig.toUpperCase() && /[A-ZÀ-ÖØ-Þ]/.test(orig)) {
+    return sug.toUpperCase();
+  }
+  const firstOrig = orig.charAt(0);
+  if (firstOrig && firstOrig === firstOrig.toUpperCase() && firstOrig !== firstOrig.toLowerCase()) {
+    return sug.charAt(0).toUpperCase() + sug.slice(1);
+  }
+  return sug;
+}
+
+const REGRAS_REVISAO_ORC = [
+  // 1) Frases, crase e concordância (avaliadas antes das palavras isoladas)
+  { re: new RegExp(`${REV_WB_L}pagamento\\s+[aàá]\\s+vista\\s+50%\\s+no\\s+ato\\s+do\\s+contrato\\s+50%${REV_WB_R}`, "gi"), sug: () => "Pagamento à vista: 50% no ato do contrato e 50%", motivo: "Pontuação", exact: true },
+  { re: new RegExp(`${REV_WB_L}pagamento\\s+á\\s+vista${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "pagamento à vista"), motivo: "Crase" },
+  { re: new RegExp(`${REV_WB_L}pist[aã]o\\s+à\\s+g[aá]s${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "pistão a gás"), motivo: "Crase" },
+  { re: new RegExp(`${REV_WB_L}resistente\\s+a\\s+água${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "resistente à água"), motivo: "Crase" },
+  { re: new RegExp(`${REV_WB_L}guarda\\s+corpo${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "guarda-corpo"), motivo: "Hífen" },
+  { re: new RegExp(`${REV_WB_L}detalhes\\s+frisado${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "detalhes frisados"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}detalhes\\s+cl[aá]ssico${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "detalhes clássicos"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}detalhes\\s+arredondado${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "detalhes arredondados"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}detalhes\\s+ripado${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "detalhes ripados"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}detalhes\\s+curvo${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "detalhes curvos"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}nichos\\s+aberto${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "nichos abertos"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}nichos\\s+lateral${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "nichos laterais"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}nichos\\s+engrossado${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "nichos engrossados"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}nas\\s+ponta${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "nas pontas"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}divis[oó]rias\\s+de\\s+ambiente\\s+vazados${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "divisórias de ambiente vazadas"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}[aàá]rm[aá]rios\\s+superior${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "armários superiores"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}[aàá]rm[aá]rios\\s+inferior${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "armários inferiores"), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}prateleiras\\s+remov[ií](?:el|ve?l)${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, "prateleiras removíveis"), motivo: "Ortografia" },
+  { re: new RegExp(`${REV_WB_L}garantia\\s+de\\s+0?1\\s+anos${REV_WB_R}`, "gi"), sug: (m) => _preservarCaixaRevisao(m, m.replace(/anos/i, "ano")), motivo: "Concordância" },
+  { re: new RegExp(`${REV_WB_L}em\\s+mdf${REV_WB_R}`, "g"), sug: () => "em MDF", motivo: "Sigla", exact: true },
+  { re: new RegExp(`${REV_WB_L}de\\s+(?:Tv|tv)${REV_WB_R}`, "g"), sug: () => "de TV", motivo: "Sigla", exact: true },
+
+  // 2) Palavras isoladas (acentuação e erros comuns de marcenaria)
+  ...([
+    ["àrmarios|armarios", "armários", "Ortografia"],
+    ["àrmario|armario", "armário", "Ortografia"],
+    ["páinel", "painel", "Acentuação"],
+    ["paíneis|paineis", "painéis", "Acentuação"],
+    ["balção|balcao", "balcão", "Ortografia"],
+    ["balcoes", "balcões", "Acentuação"],
+    ["organica", "orgânica", "Acentuação"],
+    ["organico", "orgânico", "Acentuação"],
+    ["removiel|removivel", "removível", "Ortografia"],
+    ["removiveis", "removíveis", "Acentuação"],
+    ["beige", "bege", "Ortografia"],
+    ["classico", "clássico", "Acentuação"],
+    ["classicos", "clássicos", "Acentuação"],
+    ["classica", "clássica", "Acentuação"],
+    ["movel", "móvel", "Acentuação"],
+    ["moveis", "móveis", "Acentuação"],
+    ["comoda", "cômoda", "Acentuação"],
+    ["escrivaniha", "escrivaninha", "Ortografia"],
+    ["corredica", "corrediça", "Acentuação"],
+    ["corredicas", "corrediças", "Acentuação"],
+    ["dobradica", "dobradiça", "Acentuação"],
+    ["dobradicas", "dobradiças", "Acentuação"],
+    ["telescopica", "telescópica", "Acentuação"],
+    ["invisivel", "invisível", "Acentuação"],
+    ["pistao", "pistão", "Acentuação"],
+    ["rodape", "rodapé", "Acentuação"],
+    ["padrao", "padrão", "Acentuação"],
+    ["pratileira", "prateleira", "Ortografia"],
+    ["pratileiras", "prateleiras", "Ortografia"],
+    ["tamponameto", "tamponamento", "Ortografia"],
+    ["metalica", "metálica", "Acentuação"],
+    ["metalicas", "metálicas", "Acentuação"],
+    ["aerea", "aérea", "Acentuação"],
+    ["aereo", "aéreo", "Acentuação"],
+    ["aereos", "aéreos", "Acentuação"],
+    ["suite", "suíte", "Acentuação"],
+    ["suites", "suítes", "Acentuação"],
+    ["bau", "baú", "Acentuação"],
+    ["divisoria", "divisória", "Acentuação"],
+    ["divisorias", "divisórias", "Acentuação"],
+    ["eletrica", "elétrica", "Acentuação"],
+    ["iluminacao", "iluminação", "Acentuação"],
+    ["decoracao", "decoração", "Acentuação"],
+    ["protecao", "proteção", "Acentuação"],
+    ["instalacao", "instalação", "Acentuação"],
+    ["fabricacao", "fabricação", "Acentuação"],
+    ["finalizacao", "finalização", "Acentuação"],
+    ["ajustavel", "ajustável", "Acentuação"],
+    ["arvore", "árvore", "Acentuação"],
+    ["espaco", "espaço", "Acentuação"],
+    ["salao", "salão", "Acentuação"],
+    ["conveniencia", "conveniência", "Acentuação"]
+  ].map(([pat, fix, motivo]) => ({
+    re: new RegExp(`${REV_WB_L}(?:${pat})${REV_WB_R}`, "gi"),
+    sug: (m) => _preservarCaixaRevisao(m, fix),
+    motivo
+  }))),
+
+  // 3) Pontuação e espaçamento
+  { re: /(?<!\.)\.\.(?!\.)/g, sug: () => ".", motivo: "Pontuação", exact: true },
+  { re: /[ \t]+([,.])/g, sug: (_m, g1) => g1, motivo: "Espaço", exact: true },
+  { re: /,([A-Za-zÀ-ÖØ-öø-ÿ])/g, sug: (_m, g1) => `, ${g1}`, motivo: "Espaço", exact: true },
+  { re: / {2,}/g, sug: () => " ", motivo: "Espaço", exact: true }
+];
+
+function _detectarProblemasNoTexto(texto, meta) {
+  const s = String(texto || "");
+  if (!s.trim()) return [];
+  const ocupados = [];
+  const achados = [];
+  const colide = (st, en) => ocupados.some(([a, b]) => st < b && en > a);
+
+  for (const regra of REGRAS_REVISAO_ORC) {
+    regra.re.lastIndex = 0;
+    let m;
+    while ((m = regra.re.exec(s)) !== null) {
+      const orig = m[0];
+      const start = m.index;
+      const end = start + orig.length;
+      if (end <= start || colide(start, end)) continue;
+      const novo = String(regra.sug(orig, m[1], m[2]));
+      if (novo === orig) continue;
+      ocupados.push([start, end]);
+      const c0 = Math.max(0, start - 26);
+      const c1 = Math.min(s.length, end + 26);
+      achados.push({
+        id: `${meta.key}:${start}-${end}`,
+        ...meta,
+        start,
+        end,
+        orig,
+        novo,
+        motivo: regra.motivo,
+        pre: (c0 > 0 ? "…" : "") + s.slice(c0, start),
+        post: s.slice(end, c1) + (c1 < s.length ? "…" : "")
+      });
+    }
+  }
+  achados.sort((a, b) => a.start - b.start);
+  return achados;
+}
+
+export function analisarOrtografiaOrcamento() {
+  const orc = state.projeto?.orcamento;
+  if (!orc) return [];
+  const out = [];
+  (orc.itens || []).forEach((it, idx) => {
+    const label = String(it.titulo || it.ambiente || `Item #${idx + 1}`).trim() || `Item #${idx + 1}`;
+    out.push(..._detectarProblemasNoTexto(it.titulo || "", {
+      key: `item-tit-${idx}`,
+      target: "itemTitulo",
+      idx,
+      local: `${label} (título)`
+    }));
+    out.push(..._detectarProblemasNoTexto(it.descricao || "", {
+      key: `item-desc-${idx}`,
+      target: "itemDesc",
+      idx,
+      local: label
+    }));
+  });
+  if (orc.formasPagamento?.ativo && orc.formasPagamento?.nota) {
+    out.push(..._detectarProblemasNoTexto(orc.formasPagamento.nota, {
+      key: "fp-nota",
+      target: "fpNota",
+      idx: 0,
+      local: "Formas de pagamento"
+    }));
+  }
+  (orc.obsItens || []).forEach((ob, idx) => {
+    if (ob.ativo === false) return;
+    out.push(..._detectarProblemasNoTexto(ob.texto || "", {
+      key: `obs-${idx}`,
+      target: "obs",
+      idx,
+      local: `Observação #${idx + 1}`
+    }));
+  });
+  return out;
+}
+
+function _aplicarCorrecoesPorCampo(issues) {
+  const orc = state.projeto?.orcamento;
+  if (!orc || !issues.length) return 0;
+  const grupos = new Map();
+  for (const it of issues) {
+    if (!grupos.has(it.key)) grupos.set(it.key, []);
+    grupos.get(it.key).push(it);
+  }
+  let total = 0;
+  for (const list of grupos.values()) {
+    const sample = list[0];
+    let str = "";
+    if (sample.target === "itemTitulo") str = String(orc.itens[sample.idx]?.titulo || "");
+    else if (sample.target === "itemDesc") str = String(orc.itens[sample.idx]?.descricao || "");
+    else if (sample.target === "fpNota") str = String(orc.formasPagamento?.nota || "");
+    else if (sample.target === "obs") str = String(orc.obsItens[sample.idx]?.texto || "");
+    else continue;
+
+    // Aplica do fim para o início para nunca deslocar índices
+    list.sort((a, b) => b.start - a.start);
+    for (const fix of list) {
+      if (str.slice(fix.start, fix.end) === fix.orig) {
+        str = str.slice(0, fix.start) + fix.novo + str.slice(fix.end);
+        total++;
+      }
+    }
+
+    if (sample.target === "itemTitulo") {
+      orc.itens[sample.idx].titulo = str;
+      orc.itens[sample.idx].ambiente = str;
+    } else if (sample.target === "itemDesc") {
+      orc.itens[sample.idx].descricao = str;
+    } else if (sample.target === "fpNota") {
+      orc.formasPagamento.nota = str;
+    } else if (sample.target === "obs") {
+      orc.obsItens[sample.idx].texto = str;
+    }
+  }
+  return total;
 }
 
 export function calcularOpcaoFormaPagamento(totalBruto, op) {
@@ -1506,6 +1734,7 @@ export function renderOrcamento() {
             <div class="doc-card-head">
               <span>Ambientes / Itens (<span id="orc-itens-count">${orc.itens.length}</span>) <span class="pill-tag pill-ok" style="margin-left:6px;text-transform:none;">Compartilhado com Contrato</span></span>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs" id="orc-btn-revisar" title="Revisar ortografia, acentuação, crase e pontuação (estilo Word)">${iconSvg("check")}<span>Revisar texto</span><span class="orc-rev-badge" id="orc-rev-badge" style="display:none;">0</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-trocar-cor" title="Trocar rapidamente o nome de uma cor ou palavra em todos os ambientes">${iconSvg("sparkles")}<span>Trocar cor / texto</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-add-extra" title="Adicionar linha de serviço avulso (ex.: Montagem e desmontagem)">${iconSvg("plus")}<span>Serviço Extra</span></button>
                 <button type="button" class="btn-outline btn-xs" id="orc-btn-add-item">${iconSvg("plus")}<span>Adicionar Item</span></button>
@@ -1560,7 +1789,7 @@ export function renderOrcamento() {
               <div id="orc-fp-list" class="fp-list"></div>
               <label class="fld" style="margin-top:2px;">
                 <span>Texto da faixa amarela inferior (condição à vista)</span>
-                <input type="text" id="orc-fp-nota" value="${escapeHtml(orc.formasPagamento?.nota ?? "")}" placeholder="Ex.: Pagamento à vista 50% no ato do contrato 50% após a montagem.">
+                <input type="text" id="orc-fp-nota" spellcheck="true" lang="pt-BR" value="${escapeHtml(orc.formasPagamento?.nota ?? "")}" placeholder="Ex.: Pagamento à vista: 50% no ato do contrato e 50% após a finalização da montagem dos móveis.">
               </label>
             </div>
           </div>
@@ -1644,7 +1873,7 @@ export function renderOrcamento() {
           <span class="pill-tag ${hasVal ? "pill-ok" : "pill-warn"}">${hasVal ? "Valor informado" : "Sem valor"}</span>
           ${it.aCotar ? `<span class="pill-tag pill-warn" title="Marcado para cotação de complemento">A cotar</span>` : ""}
           ${(it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "") ? `<span class="orc-manual-badge" title="Valor ajustado manualmente na Planilha de Custos">Manual</span>` : ""}
-          <input type="text" class="orc-it-titulo" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 170px;min-width:140px;font-weight:600;">
+          <input type="text" class="orc-it-titulo" spellcheck="true" lang="pt-BR" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 170px;min-width:140px;font-weight:600;">
           <input type="number" step="0.01" min="0" class="orc-it-valor ${hasAc ? "orc-it-valor-calc" : ""}" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="Valor R$" ${hasAc ? 'readonly title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""} style="flex:0 0 120px;min-width:115px;text-align:right;">
           <div class="doc-item-tools">
             <button type="button" class="btn-outline btn-xs orc-it-up" data-idx="${idx}" title="Mover para cima" ${idx === 0 ? "disabled" : ""}>${iconSvg("arrowUp")}</button>
@@ -1653,7 +1882,7 @@ export function renderOrcamento() {
             <button type="button" class="btn-danger-outline btn-xs orc-it-del" data-idx="${idx}" title="Excluir item">${iconSvg("trash")}</button>
           </div>
         </div>
-        <textarea class="orc-it-desc" data-idx="${idx}" placeholder="Descrição dos móveis, espessuras e acabamentos...">${escapeHtml(it.descricao || "")}</textarea>
+        <textarea class="orc-it-desc" spellcheck="true" lang="pt-BR" data-idx="${idx}" placeholder="Descrição dos móveis, espessuras e acabamentos...">${escapeHtml(it.descricao || "")}</textarea>
         <div class="orc-quick-bar">
           <select class="orc-cor-sel" data-idx="${idx}" title="Trocar [cor] pela chapa de MDF">
             <option value="">Aplicar cor de MDF...</option>
@@ -2082,7 +2311,7 @@ export function renderOrcamento() {
     box.innerHTML = (orc.obsItens || []).map((ob, idx) => `
       <div class="doc-check-row">
         <input type="checkbox" class="orc-obs-chk" data-idx="${idx}" ${ob.ativo !== false ? "checked" : ""}>
-        <textarea class="orc-obs-txt" data-idx="${idx}">${escapeHtml(ob.texto || "")}</textarea>
+        <textarea class="orc-obs-txt" spellcheck="true" lang="pt-BR" data-idx="${idx}">${escapeHtml(ob.texto || "")}</textarea>
         <button type="button" class="btn-danger-outline btn-xs orc-obs-del" data-idx="${idx}" title="Remover observação">${iconSvg("trash")}</button>
       </div>`).join("");
     box.querySelectorAll(".orc-obs-chk").forEach(c => c.addEventListener("change", () => {
@@ -2252,13 +2481,132 @@ export function renderOrcamento() {
   document.getElementById("orc-fp-nota")?.addEventListener("input", (e) => {
     ensureFp().nota = e.target.value;
     updateOrcPreview();
+    updateRevBadge();
     touchProjeto();
   });
+
+  const updateRevBadge = () => {
+    const badge = document.getElementById("orc-rev-badge");
+    if (!badge) return;
+    const count = analisarOrtografiaOrcamento().length;
+    badge.style.display = "inline-flex";
+    badge.textContent = String(count);
+    badge.classList.toggle("is-ok", count === 0);
+    const btn = document.getElementById("orc-btn-revisar");
+    if (btn) btn.title = count > 0 ? `${count} sugestão(ões) de revisão encontrada(s)` : "Nenhum erro encontrado na revisão rápida";
+  };
+
+  const abrirModalRevisaoTexto = () => {
+    const backdrop = document.getElementById("modal-revisar-texto");
+    const listEl = document.getElementById("rev-list");
+    const pillEl = document.getElementById("rev-count-pill");
+    const btnApplyAll = document.getElementById("btn-rev-apply-all");
+    const btnAll = document.getElementById("btn-rev-all");
+    const btnNone = document.getElementById("btn-rev-none");
+    const btnClose = document.getElementById("btn-rev-close");
+    if (!backdrop || !listEl || !btnApplyAll) return;
+
+    let issues = [];
+    const selectedIds = new Set();
+
+    const syncApplyCount = () => {
+      const n = selectedIds.size;
+      btnApplyAll.textContent = `Corrigir selecionados (${n})`;
+      btnApplyAll.disabled = n === 0;
+    };
+
+    const syncAfterEdit = () => {
+      renderItensList();
+      renderFormasPagList();
+      renderObsList();
+      const notaInp = document.getElementById("orc-fp-nota");
+      if (notaInp) notaInp.value = orc.formasPagamento?.nota || "";
+      updateOrcPreview();
+      updateRevBadge();
+      touchProjeto();
+    };
+
+    const renderList = (resetSel = false) => {
+      issues = analisarOrtografiaOrcamento();
+      if (resetSel) {
+        selectedIds.clear();
+        issues.forEach(it => selectedIds.add(it.id));
+      } else {
+        const valid = new Set(issues.map(it => it.id));
+        for (const id of Array.from(selectedIds)) {
+          if (!valid.has(id)) selectedIds.delete(id);
+        }
+      }
+      if (pillEl) {
+        pillEl.textContent = issues.length === 0 ? "Tudo certo" : `${issues.length} sugestão(ões)`;
+        pillEl.className = `pill-tag ${issues.length === 0 ? "pill-ok" : "pill-warn"}`;
+      }
+      if (!issues.length) {
+        listEl.innerHTML = `<div class="rev-empty">Tudo certo! Nenhum erro de ortografia, crase ou pontuação encontrado.</div>`;
+        syncApplyCount();
+        return;
+      }
+      listEl.innerHTML = issues.map(it => `
+        <div class="rev-item" data-id="${escapeHtml(it.id)}">
+          <input type="checkbox" class="rev-chk" data-id="${escapeHtml(it.id)}" ${selectedIds.has(it.id) ? "checked" : ""}>
+          <div class="rev-item-body">
+            <div class="rev-item-meta">
+              <span class="rev-loc">${escapeHtml(it.local)}</span>
+              <span class="rev-reason">${escapeHtml(it.motivo)}</span>
+            </div>
+            <div class="rev-snippet">${escapeHtml(it.pre)}<del class="rev-del">${escapeHtml(it.orig)}</del> → <ins class="rev-ins">${escapeHtml(it.novo)}</ins>${escapeHtml(it.post)}</div>
+          </div>
+          <button type="button" class="btn-outline btn-xs rev-single-btn" data-id="${escapeHtml(it.id)}">Aplicar</button>
+        </div>`).join("");
+
+      listEl.querySelectorAll(".rev-chk").forEach(chk => {
+        chk.addEventListener("change", () => {
+          if (chk.checked) selectedIds.add(chk.dataset.id);
+          else selectedIds.delete(chk.dataset.id);
+          syncApplyCount();
+        });
+      });
+      listEl.querySelectorAll(".rev-single-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const target = issues.find(x => x.id === btn.dataset.id);
+          if (!target) return;
+          salvarRevisaoAutomaticaSeMudou("Antes da revisão de texto");
+          const applied = _aplicarCorrecoesPorCampo([target]);
+          if (applied > 0) {
+            syncAfterEdit();
+            renderList(false);
+            emit("toast", { msg: "Correção aplicada!", type: "ok" });
+          }
+        });
+      });
+      syncApplyCount();
+    };
+
+    if (btnAll) btnAll.onclick = () => { issues.forEach(i => selectedIds.add(i.id)); renderList(false); };
+    if (btnNone) btnNone.onclick = () => { selectedIds.clear(); renderList(false); };
+    if (btnClose) btnClose.onclick = () => backdrop.classList.remove("open");
+    backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.classList.remove("open"); };
+    btnApplyAll.onclick = () => {
+      const escolhidos = issues.filter(i => selectedIds.has(i.id));
+      if (!escolhidos.length) return;
+      salvarRevisaoAutomaticaSeMudou("Antes da revisão de texto");
+      const n = _aplicarCorrecoesPorCampo(escolhidos);
+      syncAfterEdit();
+      renderList(true);
+      emit("toast", { msg: `${n} correção(ões) aplicada(s)!`, type: "ok" });
+    };
+
+    renderList(true);
+    backdrop.classList.add("open");
+  };
+
+  document.getElementById("orc-btn-revisar")?.addEventListener("click", abrirModalRevisaoTexto);
 
   renderItensList();
   renderFormasPagList();
   renderObsList();
   updateOrcPreview();
+  updateRevBadge();
 
   document.getElementById("orc-cliente")?.addEventListener("input", (e) => {
     const oldCli = orc.cliente;

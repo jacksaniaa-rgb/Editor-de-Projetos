@@ -669,6 +669,31 @@
   </div>
 </div>
 
+<!-- Modal de Revisão de Texto do Orçamento (estilo Word) -->
+<div class="modal-backdrop" id="modal-revisar-texto">
+  <div class="modal-box rev-modal-box">
+    <div class="rev-modal-head">
+      <div>
+        <div class="modal-title" style="margin-bottom:2px;">Revisão de Texto do Orçamento</div>
+        <div class="rev-modal-sub">Marque as sugestões que deseja corrigir. Salvamos um backup automático no Histórico antes de aplicar.</div>
+      </div>
+      <span class="pill-tag" id="rev-count-pill">0</span>
+    </div>
+    <div class="rev-toolbar">
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="btn-outline btn-xs" id="btn-rev-all">Marcar todas</button>
+        <button type="button" class="btn-outline btn-xs" id="btn-rev-none">Desmarcar todas</button>
+      </div>
+      <span class="rev-toolbar-hint">Dica: o sublinhado vermelho nativo também aparece enquanto você digita.</span>
+    </div>
+    <div class="rev-list" id="rev-list"></div>
+    <div class="modal-actions" style="justify-content:space-between;align-items:center;margin-top:8px;">
+      <button type="button" class="btn-outline" id="btn-rev-close">Fechar</button>
+      <button type="button" class="btn-primary" id="btn-rev-apply-all">Corrigir selecionados (0)</button>
+    </div>
+  </div>
+</div>
+
 <!-- Tela de Login / Cadastro (Modo Nuvem Vercel + Supabase) -->
 <div class="cloud-auth-screen" id="cloud-auth-screen" style="display:none;">
   <div class="cloud-auth-card">

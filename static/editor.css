@@ -3993,6 +3993,135 @@ button.emp-tag:hover { filter: brightness(0.96); }
   }
 }
 
+/* Revisão de Texto estilo Word */
+.orc-rev-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 2px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #DC2626;
+  color: #FFFFFF;
+}
+.orc-rev-badge.is-ok {
+  background: #16A34A;
+}
+.rev-modal-box {
+  width: min(95vw, 720px);
+  max-width: 720px;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rev-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rev-modal-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.rev-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.rev-toolbar-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.rev-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 2px 4px 0;
+}
+.rev-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+.rev-item input[type="checkbox"] {
+  margin-top: 3px;
+  cursor: pointer;
+}
+.rev-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rev-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rev-loc {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.rev-reason {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #FEF3C7;
+  color: #92400E;
+}
+.rev-snippet {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-main);
+  word-break: break-word;
+}
+.rev-del {
+  background: #FDECEC;
+  color: #B91C1C;
+  padding: 1px 4px;
+  border-radius: 4px;
+  text-decoration: line-through;
+}
+.rev-ins {
+  background: #E9F8EF;
+  color: #15803D;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.rev-empty {
+  text-align: center;
+  padding: 28px 16px;
+  border: 1px dashed #86EFAC;
+  border-radius: 10px;
+  background: #F0FDF4;
+  color: #166534;
+  font-weight: 600;
+  font-size: 14px;
+}
+
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }
 @media print {

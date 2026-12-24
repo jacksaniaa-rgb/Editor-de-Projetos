@@ -43,11 +43,11 @@
       },
       {
         "ativo": true,
-        "texto": "Pistão à gás"
+        "texto": "Pistão a gás"
       },
       {
         "ativo": true,
-        "texto": "Rodapé independente do armário feito em Compensado Naval (resistente a água)"
+        "texto": "Rodapé independente do armário feito em Compensado Naval (resistente à água)"
       },
       {
         "ativo": true,
@@ -256,7 +256,7 @@
       {
         "letra": "p",
         "ativa": true,
-        "texto": "Pistão à gás"
+        "texto": "Pistão a gás"
       },
       {
         "letra": "q",
