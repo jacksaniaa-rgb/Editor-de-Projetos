@@ -820,8 +820,15 @@ function recalcularValorItem(it) {
     const val = parseNumBR(it.valor);
     return {
       mdfBruto: null,
+      mdf1x: null,
       mdfComMargem: val,
       base: val,
+      totalCom1x: null,
+      extraPctSobre1x: null,
+      folgaPadraoReais: 0,
+      folgaPadraoPct: 0,
+      folga1xReais: null,
+      folga1xPct: null,
       margem: m,
       ...c,
       valorCalculado: val,
@@ -831,11 +838,13 @@ function recalcularValorItem(it) {
   }
 
   let mdfBruto = null;
+  let mdf1x = null;
   let mdfComMargem = 0;
   let mdfEmpty = false;
 
   if (hasMdfBruto) {
     mdfBruto = Math.max(0, parseNumBR(it.valorMdfBruto));
+    mdf1x = calcMdfComMargem(mdfBruto, 1, m.pct);
     mdfComMargem = calcMdfComMargem(mdfBruto, m.etapas, m.pct);
     it.valorMarcenaria = mdfComMargem;
   } else {
@@ -844,6 +853,7 @@ function recalcularValorItem(it) {
   }
 
   const valorCalculado = round2(mdfComMargem + c.totalAcessorios);
+  const totalCom1x = mdf1x !== null ? round2(mdf1x + c.totalAcessorios) : null;
 
   if (hasManual) {
     it.valor = round2(Math.max(0, parseNumBR(it.valorManual)));
@@ -853,22 +863,41 @@ function recalcularValorItem(it) {
     it.valor = valorCalculado;
   }
 
+  const valorFinal = parseNumBR(it.valor);
+  const mdfAlvo = valorFinal - c.totalAcessorios;
+  const extraPctSobre1x = (mdf1x !== null && mdf1x > 0 && valorFinal > 0)
+    ? round2(((mdfAlvo / mdf1x) - 1) * 100)
+    : null;
+  const folgaPadraoReais = round2(valorFinal - valorCalculado);
+  const folgaPadraoPct = valorFinal > 0 ? round2((folgaPadraoReais / valorFinal) * 100) : 0;
+  const folga1xReais = totalCom1x !== null ? round2(valorFinal - totalCom1x) : null;
+  const folga1xPct = (folga1xReais !== null && valorFinal > 0) ? round2((folga1xReais / valorFinal) * 100) : null;
+
   return {
     mdfBruto,
+    mdf1x,
     mdfComMargem,
     base: mdfComMargem,
+    totalCom1x,
+    extraPctSobre1x,
+    folgaPadraoReais,
+    folgaPadraoPct,
+    folga1xReais,
+    folga1xPct,
     margem: m,
     ...c,
     valorCalculado,
     isManual: hasManual,
-    valorFinal: parseNumBR(it.valor)
+    valorFinal
   };
 }
 
 function calcResumoInternoOrcamento() {
   const itens = state.projeto.orcamento?.itens || [];
+  const mp = getMargemPadraoOrc();
   let totalMdf = 0;
   let totalMdfBruto = 0;
+  let totalMdf1x = 0;
   let totalMdfComMargem = 0;
   let totalLed = 0;
   let totalVidro = 0;
@@ -876,9 +905,11 @@ function calcResumoInternoOrcamento() {
   let totalExtras = 0;
   let totalAcessorios = 0;
   let totalCalculado = 0;
+  let totalCom1x = 0;
   let totalGeral = 0;
   let temAcessorios = false;
   let temCustosInternos = false;
+  let temMdfBruto = false;
   let qtdManuais = 0;
   let qtdACotar = 0;
 
@@ -888,6 +919,7 @@ function calcResumoInternoOrcamento() {
     const hasManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
     if (c.totalAcessorios > 0) temAcessorios = true;
     if (hasMdfBruto || hasManual || c.totalAcessorios > 0) temCustosInternos = true;
+    if (hasMdfBruto) temMdfBruto = true;
     if (hasManual) qtdManuais++;
     if (it.aCotar) qtdACotar++;
 
@@ -899,11 +931,14 @@ function calcResumoInternoOrcamento() {
         : Math.max(0, parseNumBR(it.valor) - c.totalAcessorios));
 
     const brutoLine = hasMdfBruto ? Math.max(0, parseNumBR(it.valorMdfBruto)) : base;
+    const mdf1xLine = hasMdfBruto ? calcMdfComMargem(it.valorMdfBruto, 1, m.pct) : base;
     const calcLine = round2(base + c.totalAcessorios);
+    const com1xLine = round2(mdf1xLine + c.totalAcessorios);
     const finalLine = parseNumBR(it.valor);
 
     totalMdf += base;
     totalMdfBruto += brutoLine;
+    totalMdf1x += mdf1xLine;
     totalMdfComMargem += base;
     totalLed += c.ledTotal;
     totalVidro += c.vidroTotal;
@@ -911,12 +946,25 @@ function calcResumoInternoOrcamento() {
     totalExtras += c.extrasTotal;
     totalAcessorios += c.totalAcessorios;
     totalCalculado += calcLine;
+    totalCom1x += com1xLine;
     totalGeral += finalLine;
   }
 
+  const mdfAlvoGeral = totalGeral - totalAcessorios;
+  const extraPctSobre1xGeral = (temMdfBruto && totalMdf1x > 0 && totalGeral > 0)
+    ? round2(((mdfAlvoGeral / totalMdf1x) - 1) * 100)
+    : null;
+  const folgaPadraoReais = round2(totalGeral - totalCalculado);
+  const folgaPadraoPct = totalGeral > 0 ? round2((folgaPadraoReais / totalGeral) * 100) : 0;
+  const folga1xReais = temMdfBruto ? round2(totalGeral - totalCom1x) : null;
+  const folga1xPct = (folga1xReais !== null && totalGeral > 0) ? round2((folga1xReais / totalGeral) * 100) : null;
+
   return {
+    pctBase: mp.pct,
+    etapasBase: mp.etapas,
     totalMdf: round2(totalMdf),
     totalMdfBruto: round2(totalMdfBruto),
+    totalMdf1x: round2(totalMdf1x),
     totalMdfComMargem: round2(totalMdfComMargem),
     totalLed: round2(totalLed),
     totalVidro: round2(totalVidro),
@@ -924,12 +972,19 @@ function calcResumoInternoOrcamento() {
     totalExtras: round2(totalExtras),
     totalAcessorios: round2(totalAcessorios),
     totalCalculado: round2(totalCalculado),
+    totalCom1x: round2(totalCom1x),
     totalGeral: round2(totalGeral),
     totalManualDiff: round2(totalGeral - totalCalculado),
+    extraPctSobre1xGeral,
+    folgaPadraoReais,
+    folgaPadraoPct,
+    folga1xReais,
+    folga1xPct,
     qtdManuais,
     qtdACotar,
     temAcessorios,
-    temCustosInternos
+    temCustosInternos,
+    temMdfBruto
   };
 }
 
@@ -969,13 +1024,84 @@ function getBannerPreviewHtml(prefixoCnpj = false) {
 // Renderização da Aba Orçamento
 // =============================================================================
 
+let _orcSessionBase = null; // { key, total, margemPadrao, itens, sig, saved }
+
+function calcAssinaturaOrc(itens, total) {
+  const parts = (itens || []).map(it => `${it.titulo || it.ambiente || ""}:${parseNumBR(it.valor)}:${it.valorMdfBruto ?? ""}:${it.valorManual ?? ""}`);
+  return `${round2(total)}|${parts.join(";")}`;
+}
+
+function registrarSnapshotInicialOrc() {
+  const orc = state.projeto?.orcamento;
+  if (!orc) return;
+  const key = String(state.cloudProjectId || state.projectPath || state.projeto?.cliente || "local");
+  if (_orcSessionBase && _orcSessionBase.key === key) return;
+  const tot = calcTotalItensOrcamento();
+  _orcSessionBase = {
+    key,
+    total: tot,
+    margemPadrao: cloneJson(getMargemPadraoOrc()),
+    itens: cloneJson(orc.itens || []),
+    sig: calcAssinaturaOrc(orc.itens, tot),
+    saved: false
+  };
+}
+
+function salvarRevisaoAutomaticaSeMudou(motivo, snapItens = null, snapTotal = null, snapMargem = null) {
+  const orc = state.projeto?.orcamento;
+  if (!orc) return false;
+  const itens = snapItens ? cloneJson(snapItens) : cloneJson(orc.itens || []);
+  const total = snapTotal !== null ? round2(snapTotal) : calcTotalItensOrcamento();
+  if (!itens.length || total <= 0) return false;
+  const sig = calcAssinaturaOrc(itens, total);
+  orc.historico = Array.isArray(orc.historico) ? orc.historico : [];
+  if (orc.historico.length) {
+    const top = orc.historico[0];
+    if (calcAssinaturaOrc(top.itens, top.total) === sig) return false;
+  }
+  const proxNum = orc.historico.reduce((mx, h) => Math.max(mx, Number(h.numero) || 0), 0) + 1;
+  orc.historico.unshift({
+    id: uid("rev"),
+    numero: proxNum,
+    dataHora: agoraDataHoraBR(),
+    nota: motivo,
+    auto: true,
+    total,
+    margemPadrao: snapMargem ? cloneJson(snapMargem) : cloneJson(getMargemPadraoOrc()),
+    itens
+  });
+  // Mantém no máximo 25 backups automáticos (nunca remove revisões manuais)
+  let autoCount = 0;
+  orc.historico = orc.historico.filter(h => {
+    if (!h.auto) return true;
+    autoCount++;
+    return autoCount <= 25;
+  });
+  const cntEl = document.getElementById("orc-hist-count");
+  if (cntEl) cntEl.textContent = String(orc.historico.length);
+  return true;
+}
+
 function touchProjeto() {
+  if (state.activeTab === "orcamento" && _orcSessionBase && !_orcSessionBase.saved) {
+    const curSig = calcAssinaturaOrc(state.projeto?.orcamento?.itens, calcTotalItensOrcamento());
+    if (curSig !== _orcSessionBase.sig) {
+      _orcSessionBase.saved = true;
+      salvarRevisaoAutomaticaSeMudou(
+        `Auto (antes das alterações de ${hojeDDMMYYYY()})`,
+        _orcSessionBase.itens,
+        _orcSessionBase.total,
+        _orcSessionBase.margemPadrao
+      );
+    }
+  }
   setDirty(true);
   salvarProjetoSilencioso();
 }
 
 export function renderOrcamento() {
   ensureDocStructures();
+  registrarSnapshotInicialOrc();
   const root = document.getElementById("view-orcamento");
   if (!root) return;
   const orc = state.projeto.orcamento;
@@ -1924,6 +2050,65 @@ async function handleImportarArquivoOrcamento(file, btnEl) {
   }
 }
 
+function formatPctBR(v, dec = 1) {
+  return Number(v || 0).toFixed(dec).replace(".", ",");
+}
+
+function buildFinalCellSubInfo(res) {
+  if (!res.isManual) {
+    if (res.mdfBruto !== null && res.folga1xReais !== null && res.valorFinal > 0) {
+      return {
+        cls: "orc-cell-sub",
+        html: `Auto · Desc. até 1×${formatPctBR(res.margem.pct, 0)}%: ${formatPctBR(res.folga1xPct)}%`
+      };
+    }
+    return { cls: "orc-cell-sub", html: "Automático" };
+  }
+  if (res.extraPctSobre1x !== null) {
+    const abaixoPadrao = res.folgaPadraoReais < -0.01;
+    const eqTxt = `${formatPctBR(res.margem.pct, 0)}% + ${res.extraPctSobre1x >= 0 ? "" : ""}${formatPctBR(res.extraPctSobre1x)}%`;
+    const folgaTxt = abaixoPadrao
+      ? `Abaixo padrão: ${formatarBRL(res.folgaPadraoReais)}`
+      : `Folga padrão: ${formatarBRL(res.folgaPadraoReais)} (${formatPctBR(res.folgaPadraoPct)}%)`;
+    return {
+      cls: `orc-cell-sub ${abaixoPadrao ? "below" : "manual"}`,
+      html: `Manual · <b>${eqTxt}</b><br><span style="font-weight:500;">${folgaTxt} · até 1×${formatPctBR(res.margem.pct, 0)}%: ${formatPctBR(res.folga1xPct)}%</span>`
+    };
+  }
+  const diffReais = round2(res.valorFinal - res.valorCalculado);
+  const diffPct = res.valorCalculado > 0 ? round2((diffReais / res.valorCalculado) * 100) : 0;
+  return {
+    cls: `orc-cell-sub ${diffReais < -0.01 ? "below" : "manual"}`,
+    html: `Manual · Calc: ${formatarBRL(res.valorCalculado)}${Math.abs(diffReais) > 0.01 ? `<br><span style="font-weight:500;">${diffReais > 0 ? "+" : ""}${formatPctBR(diffPct)}% (${diffReais > 0 ? "+" : ""}${formatarBRL(diffReais)})</span>` : ""}`
+  };
+}
+
+function buildDescMeterHtml(r) {
+  if (!r.temMdfBruto && r.qtdManuais === 0) return "";
+  const pctStr = formatPctBR(r.pctBase, 0);
+  const eqHtml = r.extraPctSobre1xGeral !== null
+    ? `${pctStr}% + ${formatPctBR(r.extraPctSobre1xGeral)}%`
+    : "—";
+  const padNeg = r.folgaPadraoReais < -0.01;
+  const x1Neg = r.folga1xReais !== null && r.folga1xReais < -0.01;
+  return `
+    <div class="orc-desc-meter" id="oc-desc-meter">
+      <div class="orc-desc-item">
+        <span>Equivalente no MDF</span>
+        <strong id="oc-dm-eq">${eqHtml}</strong>
+      </div>
+      <div class="orc-desc-item ${padNeg ? "is-neg" : ""}">
+        <span>Folga até o padrão (${r.etapasBase}×${pctStr}%)</span>
+        <strong id="oc-dm-padrao">${formatarBRL(r.folgaPadraoReais)} (${formatPctBR(r.folgaPadraoPct)}%)</strong>
+      </div>
+      ${r.folga1xReais !== null ? `
+      <div class="orc-desc-item ${x1Neg ? "is-neg" : "is-ok"}">
+        <span>Desconto limite até 1×${pctStr}%</span>
+        <strong id="oc-dm-1x">${formatarBRL(r.folga1xReais)} (${formatPctBR(r.folga1xPct)}%)</strong>
+      </div>` : ""}
+    </div>`;
+}
+
 function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
   const mp = getMargemPadraoOrc();
   const fInfo = calcFatorMargemInfo(mp.etapas, mp.pct);
@@ -1944,11 +2129,30 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
         ? `atual: ${formatarBRL(parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor))}`
         : "";
       const mdfComM = hasBruto ? calcMdfComMargem(it.valorMdfBruto, m.etapas, m.pct) : Math.max(0, parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) - (it.valorMarcenaria !== undefined ? 0 : ac.totalAcessorios));
+      const mdf1x = hasBruto ? calcMdfComMargem(it.valorMdfBruto, 1, m.pct) : null;
       const calcTotal = round2(mdfComM + ac.totalAcessorios);
+      const totalCom1x = mdf1x !== null ? round2(mdf1x + ac.totalAcessorios) : null;
       const isManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
       const finalValStr = isManual
         ? String(it.valorManual)
         : ((it.valor === "" || it.valor === null || it.valor === undefined) ? "" : String(it.valor));
+      const finalNum = parseNumBR(finalValStr);
+      const mdfAlvo = finalNum - ac.totalAcessorios;
+      const subInfo = buildFinalCellSubInfo({
+        mdfBruto: hasBruto ? parseNumBR(it.valorMdfBruto) : null,
+        mdf1x,
+        mdfComMargem: mdfComM,
+        totalCom1x,
+        extraPctSobre1x: (mdf1x !== null && mdf1x > 0 && finalNum > 0) ? round2(((mdfAlvo / mdf1x) - 1) * 100) : null,
+        folgaPadraoReais: round2(finalNum - calcTotal),
+        folgaPadraoPct: finalNum > 0 ? round2(((finalNum - calcTotal) / finalNum) * 100) : 0,
+        folga1xReais: totalCom1x !== null ? round2(finalNum - totalCom1x) : null,
+        folga1xPct: (totalCom1x !== null && finalNum > 0) ? round2(((finalNum - totalCom1x) / finalNum) * 100) : null,
+        margem: m,
+        valorCalculado: calcTotal,
+        isManual,
+        valorFinal: finalNum
+      });
       const selVal = m.herdada ? "padrao" : String(m.etapas);
       const extrasArr = Array.isArray(acObj.extras) ? acObj.extras : [];
       const extraSingleStr = extrasArr.length === 1 && extrasArr[0].valor !== "" && extrasArr[0].valor !== null && extrasArr[0].valor !== undefined
@@ -2000,12 +2204,12 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
             <input type="number" step="0.01" min="0" class="orc-c-inp num oc-extra" data-idx="${idx}" value="${escapeHtml(extraSingleStr)}" placeholder="0,00" ${extrasArr.length > 1 ? 'readonly title="Múltiplos extras cadastrados — edite no modo Orçamento do Cliente"' : ""}>
             <div class="orc-cell-sub" data-sub="extra">${extrasArr.length > 1 ? `${extrasArr.length} itens` : (ac.extrasTotal > 0 ? `= ${formatarBRL(ac.extrasTotal)}` : "—")}</div>
           </td>
-          <td style="min-width:138px;">
+          <td style="min-width:168px;">
             <div class="orc-c-inline">
               <input type="number" step="0.01" min="0" class="orc-c-inp num final oc-final ${isManual ? "manual" : ""}" data-idx="${idx}" value="${escapeHtml(finalValStr)}" placeholder="0,00" title="Digite aqui para colocar um valor manual (chutado)">
               ${isManual ? `<button type="button" class="orc-reset-manual-btn oc-reset-manual" data-idx="${idx}" title="Voltar para o valor calculado (${formatarBRL(calcTotal)})">↺</button>` : ""}
             </div>
-            <div class="orc-cell-sub ${isManual ? "manual" : ""}" data-sub="final">${isManual ? `Manual · Calc: ${formatarBRL(calcTotal)}` : "Automático"}</div>
+            <div class="${subInfo.cls}" data-sub="final">${subInfo.html}</div>
           </td>
         </tr>`;
     }).join("");
@@ -2052,6 +2256,7 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
           </div>
         </div>
 
+        ${buildDescMeterHtml(resumo)}
         ${resumo.qtdACotar > 0 ? `<div class="doc-alert warn" id="oc-acotar-alert">Há <b>${resumo.qtdACotar} ambiente(s)</b> marcado(s) como <b>A cotar</b> (aguardando vidro/metalon/extra).</div>` : ""}
       </div>
 
@@ -2113,6 +2318,18 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
     setT("oc-tot-metalon", formatarBRL(r.totalMetalon));
     setT("oc-tot-extras", formatarBRL(r.totalExtras));
     setT("oc-tot-final", formatarBRL(r.totalGeral));
+    const meterWrap = document.getElementById("oc-desc-meter");
+    const newMeterHtml = buildDescMeterHtml(r);
+    if (meterWrap && newMeterHtml) {
+      meterWrap.outerHTML = newMeterHtml;
+    } else if (!meterWrap && newMeterHtml) {
+      const topCard = root.querySelector(".orc-custos-top-card");
+      if (topCard) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = newMeterHtml;
+        topCard.appendChild(tmp.firstElementChild);
+      }
+    }
     syncContratoTotalsFromOrcamento();
     touchProjeto();
   };
@@ -2147,8 +2364,9 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
     tr.classList.toggle("row-manual", res.isManual);
     const subFin = tr.querySelector('[data-sub="final"]');
     if (subFin) {
-      subFin.textContent = res.isManual ? `Manual · Calc: ${formatarBRL(res.valorCalculado)}` : "Automático";
-      subFin.className = `orc-cell-sub ${res.isManual ? "manual" : ""}`;
+      const si = buildFinalCellSubInfo(res);
+      subFin.innerHTML = si.html;
+      subFin.className = si.cls;
     }
     syncCustosFooterAndKpis();
   };
@@ -2414,6 +2632,7 @@ function abrirModalHistoricoOrcamento() {
               <div class="orc-rev-head">
                 <div>
                   <strong>Rev. ${escapeHtml(String(rev.numero || list.length - idx))}</strong>
+                  <span class="pill-tag ${rev.auto ? "orc-rev-auto-pill" : ""}" style="margin-left:5px;">${rev.auto ? "Auto" : "Manual"}</span>
                   <span style="color:var(--text-muted);font-size:12px;margin-left:6px;">${escapeHtml(rev.dataHora || "")}</span>
                   <div style="font-size:12.5px;color:var(--text);margin-top:2px;">${escapeHtml(rev.nota || "")}</div>
                 </div>
@@ -3226,6 +3445,12 @@ async function executarGeracaoDocumento(tipo, formato) {
     return;
   }
   try {
+    if (tipo === "orcamento") {
+      const fmtLbl = formato === "xlsx" ? "Excel" : "PDF";
+      if (salvarRevisaoAutomaticaSeMudou(`Auto (ao gerar ${fmtLbl})`)) {
+        touchProjeto();
+      }
+    }
     const res = tipo === "orcamento"
       ? await gerarOrcamentoAPI(state.projeto, formato)
       : await gerarContratoAPI(state.projeto, formato);

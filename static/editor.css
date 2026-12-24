@@ -3416,6 +3416,43 @@ label.fld {
   border-radius: var(--radius-md);
 }
 
+/* Termômetro de Margem de Desconto & Revisão Auto */
+.orc-desc-meter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.orc-desc-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.orc-desc-item span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+.orc-desc-item strong {
+  font-size: 14.5px;
+  color: var(--text);
+}
+.orc-desc-item.is-ok strong { color: var(--success); }
+.orc-desc-item.is-neg strong { color: #B91C1C; }
+.orc-cell-sub.below { color: #B91C1C; font-weight: 600; }
+.orc-rev-auto-pill {
+  background: var(--info-bg);
+  color: var(--info);
+}
+@media (max-width: 960px) {
+  .orc-desc-meter { grid-template-columns: 1fr; }
+}
+
 /* Impressão / PDF fallback offline */
 #print-root { display: none; }
 @media print {
