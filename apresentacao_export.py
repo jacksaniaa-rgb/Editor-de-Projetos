@@ -153,6 +153,19 @@ def _preparar_logo_transparente_png(raw: bytes | None, emblema_only: bool = Fals
                         nb = int(max(0, min(255, round((b - (1.0 - alpha_f) * bg) / alpha_f))))
                         px[x, y] = (nr, ng, nb, int(round(alpha_f * 255)))
 
+        # Tight-crop pelo bounding box não-transparente (evita bordas vazias que deixam a logo pequena)
+        alpha_ch = im.getchannel("A")
+        bbox = alpha_ch.point(lambda a: 255 if a > 12 else 0).getbbox()
+        if bbox:
+            pad = 4
+            cw, ch = im.size
+            im = im.crop((
+                max(0, bbox[0] - pad),
+                max(0, bbox[1] - pad),
+                min(cw, bbox[2] + pad),
+                min(ch, bbox[3] + pad),
+            ))
+
         buf = io.BytesIO()
         im.save(buf, format="PNG")
         return buf.getvalue()
@@ -165,12 +178,16 @@ preparar_logo_transparente_png = _preparar_logo_transparente_png
 
 def _resolver_logo_bytes(projeto: dict, config: dict, project_dir: str, app_dir: str, src_override: str | None = None, emblema_only: bool = False) -> bytes | None:
     cands = []
+    emp = config.get("empresa") or {}
+    cfg_logo_ap = (emp.get("logoApresentacao") or "").strip()
+    if cfg_logo_ap:
+        cands.append(cfg_logo_ap)
     if src_override:
         cands.append(src_override)
     proj_logo = (projeto.get("logo") or {}).get("src")
     if proj_logo:
         cands.append(proj_logo)
-    cfg_logo = (config.get("empresa") or {}).get("logoPadrao")
+    cfg_logo = emp.get("logoPadrao")
     if cfg_logo:
         cands.append(cfg_logo)
     cands.append("logo_empresa.png")

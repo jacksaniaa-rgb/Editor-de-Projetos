@@ -6,6 +6,7 @@ import {
   gerarApresentacaoAPI,
   listarRendersProjetoAPI,
   resolveImgUrl,
+  resolveLogoProcessedUrl,
   resolveThumbUrl,
   salvarProjetoSilencioso,
   uploadOrInlineAsset
@@ -72,7 +73,7 @@ function getApConfig() {
     marcaDaguaOpacidade: Number(pad.marcaDaguaOpacidade ?? 0.14),
     instagram: emp.instagram || "",
     telefone: emp.telefone || "",
-    logoSrc: (state.projeto.logo && state.projeto.logo.src) || emp.logoPadrao || "logo_empresa.png"
+    logoSrc: emp.logoApresentacao || (state.projeto.logo && state.projeto.logo.src) || emp.logoPadrao || (state.cloudMode ? "" : "logo_empresa.png")
   };
 }
 
@@ -135,9 +136,9 @@ export function criarSlideCapa(heroSrc = "") {
   blocos.push(
     { id: uid("bl"), tipo: "decoracao_linhas_diagonais", x: 1180, y: 330, w: 740, h: 665, cor: tema.corDestaque || "#DEBF3C", espessura: 2, espacamento: 40 },
     { id: uid("bl"), tipo: "forma_retangulo", x: 0, y: 995, w: AP_W, h: 85, cor: tema.corDestaque || "#DEBF3C" },
-    { id: uid("bl"), tipo: "logo_empresa", variante: "emblema", x: 86, y: 655, w: 300, h: 260, src: cfg.logoSrc },
-    { id: uid("bl"), tipo: "texto", texto: cfg.tituloCapa, x: 420, y: 726, w: 960, h: 50, fonte: "Arial", tamanhoPx: 30, peso: 400, espacamentoEm: 0.07, caixaAlta: true, alinhamento: "left", cor: "#FFFFFF" },
-    { id: uid("bl"), tipo: "texto", texto: cfg.subtituloCapa, x: 420, y: 780, w: 1120, h: 82, fonte: "Arial", tamanhoPx: 60, peso: 400, espacamentoEm: 0.10, caixaAlta: true, alinhamento: "left", cor: tema.corDestaque || "#DEBF3C" }
+    { id: uid("bl"), tipo: "logo_empresa", variante: "emblema", x: 40, y: 585, w: 365, h: 365, src: cfg.logoSrc },
+    { id: uid("bl"), tipo: "texto", texto: cfg.tituloCapa, x: 430, y: 716, w: 960, h: 50, fonte: "Arial", tamanhoPx: 30, peso: 400, espacamentoEm: 0.07, caixaAlta: true, alinhamento: "left", cor: "#FFFFFF" },
+    { id: uid("bl"), tipo: "texto", texto: cfg.subtituloCapa, x: 430, y: 774, w: 1120, h: 82, fonte: "Arial", tamanhoPx: 60, peso: 400, espacamentoEm: 0.10, caixaAlta: true, alinhamento: "left", cor: tema.corDestaque || "#DEBF3C" }
   );
   return {
     id: uid("ap_pag"),
@@ -247,6 +248,19 @@ export function ensureApresentacaoStructure() {
   const ap = proj.apresentacao;
   if (!ap.tema) ap.tema = { corFundo: cfg.corFundo, corDestaque: cfg.corDestaque, corTextoFaixa: cfg.corTextoFaixa, marcaDaguaAtiva: true, marcaDaguaTexto: cfg.marcaDaguaTexto, marcaDaguaOpacidade: cfg.marcaDaguaOpacidade };
   if (!Array.isArray(ap.paginas)) ap.paginas = [criarSlideCapa(), criarSlideEncerramento()];
+  // Atualiza em memória a Capa antiga (logo pequena) para o enquadramento original do Canva, sem sujar o projeto
+  for (const pg of ap.paginas) {
+    if (pg?.modelo !== "capa" || !Array.isArray(pg.blocos)) continue;
+    for (const bl of pg.blocos) {
+      if (bl.tipo === "logo_empresa" && bl.x === 86 && bl.y === 655 && bl.w === 300 && bl.h === 260) {
+        bl.x = 40; bl.y = 585; bl.w = 365; bl.h = 365;
+      } else if (bl.tipo === "texto" && bl.x === 420 && bl.y === 726 && bl.tamanhoPx === 30) {
+        bl.x = 430; bl.y = 716;
+      } else if (bl.tipo === "texto" && bl.x === 420 && bl.y === 780 && bl.tamanhoPx === 60) {
+        bl.x = 430; bl.y = 774;
+      }
+    }
+  }
   if (activeSlideIdx >= ap.paginas.length) activeSlideIdx = Math.max(0, ap.paginas.length - 1);
 }
 
@@ -464,13 +478,19 @@ function renderSlideIntoSvg(svg, slide, { interactive = true, idPrefix = "" } = 
     } else if (bl.tipo === "logo_empresa") {
       const logoSrc = bl.src || getApConfig().logoSrc;
       const modeLogo = bl.variante === "emblema" ? "logo_emblema" : "logo_clean";
-      const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
       if (logoSrc) {
-        grp.appendChild(elSvg("image", {
-          href: state.serverMode ? `/api/imagem?src=${encodeURIComponent(logoSrc)}&mode=${modeLogo}${pd}` : resolveImgUrl(logoSrc, "display"),
-          x: bl.x, y: bl.y, width: bl.w, height: bl.h,
-          preserveAspectRatio: "xMidYMid meet"
-        }));
+        const resolvedHref = resolveLogoProcessedUrl(logoSrc, modeLogo, () => {
+          renderStageAp();
+          const fsSvg = document.getElementById("ap-fs-svg");
+          if (fsSvg && slide) renderSlideIntoSvg(fsSvg, slide, { interactive: false, idPrefix: "fs_" });
+        });
+        if (resolvedHref) {
+          grp.appendChild(elSvg("image", {
+            href: resolvedHref,
+            x: bl.x, y: bl.y, width: bl.w, height: bl.h,
+            preserveAspectRatio: "xMidYMid meet"
+          }));
+        }
       }
     } else if (bl.tipo === "faixa_titulo") {
       grp.appendChild(elSvg("rect", {
@@ -903,7 +923,16 @@ function renderBlockProps() {
         ` : ""}
       </div>`;
   } else if (bl.tipo === "logo_empresa") {
-    specificHtml = `<div class="doc-alert ok">Logo vinculada às Configurações da Empresa (fundo transparente automático).</div>`;
+    const varAtual = bl.variante === "emblema" ? "emblema" : "completa";
+    specificHtml = `
+      <label class="fld">
+        <span>Modo de exibição da logo</span>
+        <select id="ap-bl-logo-var">
+          <option value="emblema" ${varAtual === "emblema" ? "selected" : ""}>Só Emblema (recomendado)</option>
+          <option value="completa" ${varAtual === "completa" ? "selected" : ""}>Logo Completa (fundo transparente)</option>
+        </select>
+      </label>
+      <div class="doc-alert ok">Fundo cinza removido automaticamente e bordas ajustadas para a logo ficar grande e nítida.</div>`;
   }
 
   box.innerHTML = `
@@ -950,6 +979,7 @@ function renderBlockProps() {
   });
   document.getElementById("ap-bl-cor")?.addEventListener("input", e => { bl.cor = e.target.value; syncAll(); });
   document.getElementById("ap-bl-step")?.addEventListener("input", e => { bl.espacamento = Math.max(15, Number(e.target.value) || 40); syncAll(); });
+  document.getElementById("ap-bl-logo-var")?.addEventListener("change", e => { bl.variante = e.target.value; syncAll(); });
 
   document.getElementById("ap-bl-x")?.addEventListener("input", e => { bl.x = Number(e.target.value) || 0; syncAll(); });
   document.getElementById("ap-bl-y")?.addEventListener("input", e => { bl.y = Number(e.target.value) || 0; syncAll(); });

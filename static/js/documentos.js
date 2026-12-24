@@ -26,7 +26,9 @@ import {
   salvarConfigAPI,
   salvarProjetoSilencioso,
   testarIaAPI,
+  getProcessedLogoMeta,
   resolveImgUrl,
+  resolveLogoProcessedUrl,
   uploadOrInlineAsset
 } from "./api.js";
 
@@ -602,6 +604,19 @@ export function puxarAmbientesDasPranchas(substituirTudo = false) {
   }
 }
 
+export function syncDatasAutomaticasDoc() {
+  const proj = state.projeto;
+  if (!proj) return;
+  const hoje = hojeDDMMYYYY();
+  if (proj.orcamento && proj.orcamento.dataAuto !== false) {
+    proj.orcamento.data = hoje;
+  }
+  if (proj.contrato && proj.contrato.dataAuto !== false) {
+    proj.contrato.dataFechamento = hoje;
+    proj.contrato.dataAssinatura = hoje;
+  }
+}
+
 export function ensureDocStructures() {
   const proj = state.projeto;
   const cfg = state.config || {};
@@ -611,12 +626,14 @@ export function ensureDocStructures() {
     proj.orcamento = {
       cliente: cliProj,
       data: hojeDDMMYYYY(),
+      dataAuto: true,
       validadeDias: Number(cfg.orcamentoPadrao?.validadeDias || 7),
       itens: [],
       obsItens: cloneJson(cfg.orcamentoPadrao?.obsItens || [])
     };
   }
   const orc = proj.orcamento;
+  if (orc.dataAuto === undefined) orc.dataAuto = true;
   if (!orc.cliente && cliProj) orc.cliente = cliProj;
   if (!orc.data) orc.data = hojeDDMMYYYY();
   if (!orc.validadeDias) orc.validadeDias = Number(cfg.orcamentoPadrao?.validadeDias || 7);
@@ -653,6 +670,7 @@ export function ensureDocStructures() {
       pedidoNumero: "",
       dataFechamento: hojeDDMMYYYY(),
       dataAssinatura: hojeDDMMYYYY(),
+      dataAuto: true,
       localAssinatura: String(cfg.contratoPadrao?.localAssinatura || ""),
       nome: orc.cliente || cliProj,
       cpf: "",
@@ -673,6 +691,7 @@ export function ensureDocStructures() {
     };
   }
   const con = proj.contrato;
+  if (con.dataAuto === undefined) con.dataAuto = true;
   if (!con.nome) con.nome = orc.cliente || cliProj;
   if (!con.dataFechamento) con.dataFechamento = hojeDDMMYYYY();
   if (!con.dataAssinatura) con.dataAssinatura = con.dataFechamento || hojeDDMMYYYY();
@@ -680,6 +699,7 @@ export function ensureDocStructures() {
   if (!Array.isArray(con.parcelas)) con.parcelas = [];
   if (!Array.isArray(con.clausulas)) con.clausulas = cloneJson(cfg.contratoPadrao?.clausulas || []);
   if (!con.extras) con.extras = {};
+  syncDatasAutomaticasDoc();
 }
 
 function calcTotalItensOrcamento() {
@@ -1041,15 +1061,45 @@ function getValorFinalContrato() {
 
 function getBannerPreviewHtml(prefixoCnpj = false) {
   const emp = state.config?.empresa || {};
-  const logoSrc = state.projeto.logo?.src || emp.logoPadrao || "";
-  const logoUrl = logoSrc ? resolveImgUrl(logoSrc, "display") : "";
+  const apPad = state.config?.apresentacaoPadrao || {};
+  const customApLogo = String(emp.logoApresentacao || "").trim();
+  const logoSrc = customApLogo || state.projeto.logo?.src || emp.logoPadrao || "";
+  const modeLogo = customApLogo ? "logo_clean" : "logo_emblema";
+  const onLogoReady = () => {
+    try { updateOrcPreview(); } catch { /* ignore */ }
+    try { updateContratoPreview(); } catch { /* ignore */ }
+  };
+  const logoUrl = logoSrc ? resolveLogoProcessedUrl(logoSrc, modeLogo, onLogoReady) : "";
+  const meta = logoSrc ? getProcessedLogoMeta(logoSrc) : null;
+  const isStacked = !customApLogo && (meta ? meta.isStacked : true);
+
+  const tituloTop = String(apPad.tituloCapa || emp.nomeFantasia || "").trim().toUpperCase();
+  let subtituloBot = String(apPad.subtituloCapa || "").trim().toUpperCase();
+  if (tituloTop && tituloTop === subtituloBot) subtituloBot = "";
+
+  let leftHtml = "";
+  if (logoUrl && isStacked) {
+    leftHtml = `
+      <div class="paper-banner-brand-wrap">
+        <img src="${escapeHtml(logoUrl)}" class="paper-banner-emblema" alt="Logo">
+        <div class="paper-banner-brand">
+          ${tituloTop ? `<div class="paper-banner-brand-top">${escapeHtml(tituloTop)}</div>` : ""}
+          ${subtituloBot ? `<div class="paper-banner-brand-bot">${escapeHtml(subtituloBot)}</div>` : ""}
+        </div>
+      </div>`;
+  } else if (logoUrl) {
+    leftHtml = `<img src="${escapeHtml(logoUrl)}" class="paper-banner-logo" alt="Logo">`;
+  } else {
+    leftHtml = `<span class="paper-bold">${escapeHtml(emp.nomeFantasia || "")}</span>`;
+  }
+
   const cnpj = (emp.cnpj || "").trim();
   const l1 = prefixoCnpj && cnpj && !/^CNPJ/i.test(cnpj) ? `CNPJ ${cnpj}` : cnpj;
   const cidade = emp.cidadeEstadoBanner || [emp.cidade, emp.uf].filter(Boolean).join("-");
   const linhas = [l1, emp.endereco, emp.bairro, cidade, emp.telefone].filter(Boolean);
   return `
     <div class="paper-banner">
-      <div>${logoUrl ? `<img src="${escapeHtml(logoUrl)}" class="paper-banner-logo" alt="Logo">` : `<span class="paper-bold">${escapeHtml(emp.nomeFantasia || "")}</span>`}</div>
+      <div class="paper-banner-left">${leftHtml}</div>
       <div class="paper-banner-info">${linhas.map(l => `<div>${escapeHtml(l)}</div>`).join("")}</div>
     </div>`;
 }
@@ -1199,7 +1249,10 @@ export function renderOrcamento() {
               </label>
               <label class="fld">
                 <span>Data</span>
-                <input type="text" id="orc-data" value="${escapeHtml(orc.data)}" placeholder="dd/mm/aaaa">
+                <div class="date-auto-row">
+                  <input type="text" id="orc-data" value="${escapeHtml(orc.data)}" placeholder="dd/mm/aaaa">
+                  <button type="button" class="btn-outline btn-xs btn-date-auto ${orc.dataAuto !== false ? "is-active" : ""}" id="orc-btn-data-auto" title="${orc.dataAuto !== false ? "Data automática de hoje (clique para fixar manualmente)" : "Clique para voltar à data automática de hoje"}">${orc.dataAuto !== false ? "Auto" : "Hoje"}</button>
+                </div>
               </label>
             </div>
             <div class="doc-grid-3">
@@ -1778,8 +1831,40 @@ export function renderOrcamento() {
   document.getElementById("orc-data")?.addEventListener("input", (e) => {
     e.target.value = maskData(e.target.value);
     orc.data = e.target.value;
+    orc.dataAuto = false;
+    const btn = document.getElementById("orc-btn-data-auto");
+    if (btn) {
+      btn.classList.remove("is-active");
+      btn.textContent = "Hoje";
+      btn.title = "Clique para voltar à data automática de hoje";
+    }
     updateOrcPreview();
     touchProjeto();
+  });
+  document.getElementById("orc-btn-data-auto")?.addEventListener("click", () => {
+    const inp = document.getElementById("orc-data");
+    const btn = document.getElementById("orc-btn-data-auto");
+    if (orc.dataAuto === false) {
+      orc.dataAuto = true;
+      orc.data = hojeDDMMYYYY();
+      if (inp) inp.value = orc.data;
+      if (btn) {
+        btn.classList.add("is-active");
+        btn.textContent = "Auto";
+        btn.title = "Data automática de hoje (clique para fixar manualmente)";
+      }
+      updateOrcPreview();
+      touchProjeto();
+    } else {
+      orc.dataAuto = false;
+      if (btn) {
+        btn.classList.remove("is-active");
+        btn.textContent = "Hoje";
+        btn.title = "Clique para voltar à data automática de hoje";
+      }
+      inp?.focus();
+      touchProjeto();
+    }
   });
   document.getElementById("orc-validade")?.addEventListener("input", (e) => {
     orc.validadeDias = Math.max(1, parseInt(e.target.value || "7", 10) || 7);
@@ -2888,7 +2973,10 @@ export function renderContrato() {
               </label>
               <label class="fld">
                 <span>Data Fechamento</span>
-                <input type="text" id="con-data-fech" value="${escapeHtml(con.dataFechamento)}" placeholder="dd/mm/aaaa">
+                <div class="date-auto-row">
+                  <input type="text" id="con-data-fech" value="${escapeHtml(con.dataFechamento)}" placeholder="dd/mm/aaaa">
+                  <button type="button" class="btn-outline btn-xs btn-date-auto ${con.dataAuto !== false ? "is-active" : ""}" id="con-btn-data-auto" title="${con.dataAuto !== false ? "Data automática de hoje (clique para fixar manualmente)" : "Clique para voltar à data automática de hoje"}">${con.dataAuto !== false ? "Auto" : "Hoje"}</button>
+                </div>
               </label>
               <label class="fld">
                 <span>Prazo de Entrega</span>
@@ -3008,7 +3096,12 @@ export function renderContrato() {
             <div class="doc-card-head"><span>Local e Data da Assinatura</span></div>
             <div class="doc-grid-2">
               <label class="fld"><span>Cidade / UF</span><input type="text" id="con-local-ass" value="${escapeHtml(con.localAssinatura)}"></label>
-              <label class="fld"><span>Data Assinatura</span><input type="text" id="con-data-ass" value="${escapeHtml(con.dataAssinatura)}" placeholder="dd/mm/aaaa"></label>
+              <label class="fld"><span>Data Assinatura</span>
+                <div class="date-auto-row">
+                  <input type="text" id="con-data-ass" value="${escapeHtml(con.dataAssinatura)}" placeholder="dd/mm/aaaa">
+                  <button type="button" class="btn-outline btn-xs btn-date-auto ${con.dataAuto !== false ? "is-active" : ""}" id="con-btn-data-ass-auto" title="${con.dataAuto !== false ? "Data automática de hoje (clique para fixar manualmente)" : "Clique para voltar à data automática de hoje"}">${con.dataAuto !== false ? "Auto" : "Hoje"}</button>
+                </div>
+              </label>
             </div>
           </div>
 
@@ -3285,8 +3378,39 @@ export function renderContrato() {
       touchProjeto();
     });
   };
+  const syncConDataAutoBtns = () => {
+    const isAuto = con.dataAuto !== false;
+    ["con-btn-data-auto", "con-btn-data-ass-auto"].forEach(id => {
+      const b = document.getElementById(id);
+      if (!b) return;
+      b.classList.toggle("is-active", isAuto);
+      b.textContent = isAuto ? "Auto" : "Hoje";
+      b.title = isAuto ? "Data automática de hoje (clique para fixar manualmente)" : "Clique para voltar à data automática de hoje";
+    });
+  };
+  const toggleConDataAuto = (focusId) => {
+    if (con.dataAuto === false) {
+      con.dataAuto = true;
+      const hoje = hojeDDMMYYYY();
+      con.dataFechamento = hoje;
+      con.dataAssinatura = hoje;
+      const i1 = document.getElementById("con-data-fech");
+      const i2 = document.getElementById("con-data-ass");
+      if (i1) i1.value = hoje;
+      if (i2) i2.value = hoje;
+      syncConDataAutoBtns();
+      updateContratoPreview();
+      touchProjeto();
+    } else {
+      con.dataAuto = false;
+      syncConDataAutoBtns();
+      document.getElementById(focusId)?.focus();
+      touchProjeto();
+    }
+  };
   bindField("con-pedido", v => { con.pedidoNumero = v; });
-  bindField("con-data-fech", v => { con.dataFechamento = v; }, maskData);
+  bindField("con-data-fech", v => { con.dataFechamento = v; con.dataAuto = false; syncConDataAutoBtns(); }, maskData);
+  document.getElementById("con-btn-data-auto")?.addEventListener("click", () => toggleConDataAuto("con-data-fech"));
   bindField("con-prazo", v => { con.prazoEntrega = v; });
   bindField("con-nome", v => { con.nome = v; });
   bindField("con-cpf", v => { con.cpf = v; }, maskCPF);
@@ -3298,7 +3422,8 @@ export function renderContrato() {
   bindField("con-cep", v => { con.cep = v; }, maskCEP);
   bindField("con-email", v => { con.email = v; });
   bindField("con-local-ass", v => { con.localAssinatura = v; });
-  bindField("con-data-ass", v => { con.dataAssinatura = v; }, maskData);
+  bindField("con-data-ass", v => { con.dataAssinatura = v; con.dataAuto = false; syncConDataAutoBtns(); }, maskData);
+  document.getElementById("con-btn-data-ass-auto")?.addEventListener("click", () => toggleConDataAuto("con-data-ass"));
 
   // Campos complementares opcionais
   bindField("ext-rg", v => { con.extras.rg = v; });
@@ -3498,6 +3623,7 @@ async function executarGeracaoDocumento(tipo, formato) {
     return;
   }
   try {
+    syncDatasAutomaticasDoc();
     if (tipo === "orcamento") {
       const fmtLbl = formato === "xlsx" ? "Excel" : "PDF";
       if (salvarRevisaoAutomaticaSeMudou(`Auto (ao gerar ${fmtLbl})`)) {
@@ -3631,7 +3757,7 @@ function renderConfigBody() {
           <label class="fld"><span>Instagram (Apresentação)</span><input type="text" id="cfg-emp-insta" value="${escapeHtml(emp.instagram || "")}" placeholder="@suamarcenaria"></label>
         </div>
         <div class="fld">
-          <span>Logo Padrão (Orçamento, Contrato e Apresentação)</span>
+          <span>Logo Padrão (Carimbo do Detalhamento e base automática)</span>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <input type="text" id="cfg-emp-logo" value="${escapeHtml(emp.logoPadrao || "")}" placeholder="Envie uma imagem PNG/JPG ou informe o caminho..." style="flex:1;min-width:180px;">
             <button type="button" class="btn-outline btn-sm" id="cfg-btn-upload-logo">Enviar logo...</button>
@@ -3640,6 +3766,19 @@ function renderConfigBody() {
           <div id="cfg-emp-logo-prev-wrap" style="margin-top:6px;display:${emp.logoPadrao ? "flex" : "none"};align-items:center;gap:8px;">
             <img id="cfg-emp-logo-prev" src="${emp.logoPadrao ? escapeHtml(resolveImgUrl(emp.logoPadrao)) : ""}" alt="Prévia da logo" style="max-height:46px;max-width:160px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#4d4d4d;padding:4px;">
             <button type="button" class="btn-outline btn-sm" id="cfg-btn-clear-logo">Remover</button>
+          </div>
+        </div>
+        <div class="fld">
+          <span>Logo da Apresentação e Orçamento (opcional — emblema ou horizontal)</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="cfg-emp-logo-ap" value="${escapeHtml(emp.logoApresentacao || "")}" placeholder="Opcional — se ficar vazio, recorta o emblema automaticamente" style="flex:1;min-width:180px;">
+            <button type="button" class="btn-outline btn-sm" id="cfg-btn-upload-logo-ap">Enviar logo...</button>
+            <input type="file" id="cfg-file-logo-ap" accept="image/png,image/jpeg,image/webp" style="display:none">
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Opcional: se ficar vazio, o app recorta automaticamente o emblema da logo acima e monta o cabeçalho horizontal da Apresentação e do Orçamento.</div>
+          <div id="cfg-emp-logo-ap-prev-wrap" style="margin-top:6px;display:${emp.logoApresentacao ? "flex" : "none"};align-items:center;gap:8px;">
+            <img id="cfg-emp-logo-ap-prev" src="${emp.logoApresentacao ? escapeHtml(resolveImgUrl(emp.logoApresentacao)) : ""}" alt="Prévia da logo da apresentação" style="max-height:46px;max-width:180px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#4d4d4d;padding:4px;">
+            <button type="button" class="btn-outline btn-sm" id="cfg-btn-clear-logo-ap">Remover</button>
           </div>
         </div>
         <div class="doc-grid-2">
@@ -3700,6 +3839,37 @@ function renderConfigBody() {
         if (prev) prev.src = resolveImgUrl(asset.src);
         if (wrap) wrap.style.display = "flex";
         emit("toast", { msg: "Logo enviada! Clique em Salvar Configurações para aplicar.", type: "ok" });
+      } catch (err) {
+        emit("toast", { msg: "Erro ao enviar logo: " + (err?.message || err), type: "err" });
+      }
+    });
+    bind("cfg-emp-logo-ap", emp, "logoApresentacao");
+    document.getElementById("cfg-btn-upload-logo-ap")?.addEventListener("click", () => {
+      document.getElementById("cfg-file-logo-ap")?.click();
+    });
+    document.getElementById("cfg-btn-clear-logo-ap")?.addEventListener("click", () => {
+      emp.logoApresentacao = "";
+      const inp = document.getElementById("cfg-emp-logo-ap");
+      if (inp) inp.value = "";
+      const wrap = document.getElementById("cfg-emp-logo-ap-prev-wrap");
+      if (wrap) wrap.style.display = "none";
+      const prev = document.getElementById("cfg-emp-logo-ap-prev");
+      if (prev) prev.removeAttribute("src");
+    });
+    document.getElementById("cfg-file-logo-ap")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const asset = await uploadOrInlineAsset(f);
+        emp.logoApresentacao = asset.src;
+        const inp = document.getElementById("cfg-emp-logo-ap");
+        if (inp) inp.value = asset.src;
+        const wrap = document.getElementById("cfg-emp-logo-ap-prev-wrap");
+        const prev = document.getElementById("cfg-emp-logo-ap-prev");
+        if (prev) prev.src = resolveImgUrl(asset.src);
+        if (wrap) wrap.style.display = "flex";
+        emit("toast", { msg: "Logo da Apresentação/Orçamento enviada! Clique em Salvar Configurações para aplicar.", type: "ok" });
       } catch (err) {
         emit("toast", { msg: "Erro ao enviar logo: " + (err?.message || err), type: "err" });
       }

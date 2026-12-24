@@ -414,6 +414,76 @@ def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | Ima
     return ImageFont.load_default()
 
 
+def _draw_spaced_text(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: tuple[int, int, int, int],
+    tracking_px: float = 0.0,
+) -> float:
+    """Desenha texto com espaçamento entre letras (tracking) e retorna a largura total."""
+    if not text:
+        return 0.0
+    if tracking_px <= 0.1:
+        draw.text((x, y), text, font=font, fill=fill)
+        try:
+            return float(draw.textlength(text, font=font))
+        except Exception:
+            bb = draw.textbbox((0, 0), text, font=font)
+            return float(bb[2] - bb[0])
+    cur_x = float(x)
+    for i, ch in enumerate(text):
+        draw.text((cur_x, y), ch, font=font, fill=fill)
+        try:
+            cw = float(draw.textlength(ch, font=font))
+        except Exception:
+            bb = draw.textbbox((0, 0), ch, font=font)
+            cw = float(bb[2] - bb[0])
+        cur_x += cw
+        if i < len(text) - 1:
+            cur_x += tracking_px
+    return cur_x - float(x)
+
+
+def _measure_spaced_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    tracking_px: float = 0.0,
+) -> float:
+    if not text:
+        return 0.0
+    try:
+        base_w = float(draw.textlength(text, font=font))
+    except Exception:
+        bb = draw.textbbox((0, 0), text, font=font)
+        base_w = float(bb[2] - bb[0])
+    return base_w + max(0, len(text) - 1) * max(0.0, tracking_px)
+
+
+def _carregar_logo_banner_bytes(
+    projeto: dict[str, Any],
+    config: dict[str, Any],
+    project_dir: str,
+    app_dir: str,
+) -> tuple[bytes | None, bool]:
+    """Retorna (bytes, veio_de_logo_apresentacao)."""
+    emp = config.get("empresa") or {}
+    cfg_logo_ap = (emp.get("logoApresentacao") or "").strip()
+    if cfg_logo_ap:
+        try:
+            import cloud_media as cm
+            b = cm.fetch_media_bytes(cfg_logo_ap, project_dir, app_dir)
+            if b:
+                return b, True
+        except Exception:
+            pass
+    b = _carregar_logo_bytes(projeto, config, project_dir, app_dir)
+    return b, False
+
+
 def _carregar_logo_bytes(projeto: dict[str, Any], config: dict[str, Any], project_dir: str, app_dir: str) -> bytes | None:
     try:
         import cloud_media as cm
@@ -464,39 +534,108 @@ def gerar_banner_cabecalho_png(
     # Barra dourada inferior
     draw.rectangle([(0, body_h), (largura, altura)], fill=gold_bar)
 
-    # Logo à esquerda
-    logo_bytes = _carregar_logo_bytes(projeto, config, project_dir, app_dir)
+    emp = config.get("empresa", {}) or {}
+    ap_pad = config.get("apresentacaoPadrao", {}) or {}
+
+    # Logo à esquerda (emblema recortado + marca horizontal quando for logo de carimbo)
+    logo_bytes, is_custom_ap_logo = _carregar_logo_banner_bytes(projeto, config, project_dir, app_dir)
     logo_path = bool(logo_bytes)
     if logo_bytes:
         try:
-            lg = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
-            # Substitui fundo cinza escuro da logo (próximo ao #4D4D4D-#5A5A5A) para transparência suave
-            # preservando os traços finos em dourado/vermelho/branco
-            px = lg.load()
-            lw, lh = lg.size
-            for y in range(lh):
-                for x in range(lw):
-                    r, g, b, a = px[x, y]
-                    if a > 0 and abs(r - g) <= 8 and abs(g - b) <= 8 and 62 <= r <= 105:
-                        px[x, y] = (r, g, b, 0)
-            target_h = int(body_h * 0.90)
-            scale = target_h / max(1, lh)
-            nw = int(lw * scale)
-            nh = int(lh * scale)
-            max_w = int(largura * 0.44)
-            if nw > max_w:
-                scale = max_w / max(1, lw)
-                nw = int(lw * scale)
-                nh = int(lh * scale)
-            lg_res = lg.resize((nw, nh), Image.Resampling.LANCZOS)
-            lx = 55
-            ly = (body_h - nh) // 2
-            img.paste(lg_res, (lx, ly), lg_res)
+            import apresentacao_export as apexp
+
+            raw_im = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+            rw, rh = raw_im.size
+            c00 = raw_im.getpixel((2, 2)) if rw > 4 and rh > 4 else raw_im.getpixel((0, 0))
+            is_dark_grey_bg = (
+                c00[3] > 200
+                and abs(c00[0] - c00[1]) <= 10
+                and abs(c00[1] - c00[2]) <= 10
+                and 62 <= c00[0] <= 105
+            )
+            is_carimbo_stacked = (not is_custom_ap_logo) and is_dark_grey_bg and (rw > rh * 1.6)
+
+            if is_carimbo_stacked:
+                em_bytes = apexp._preparar_logo_transparente_png(logo_bytes, emblema_only=True)
+                lg = Image.open(io.BytesIO(em_bytes)).convert("RGBA") if em_bytes else raw_im
+                lw, lh = lg.size
+                target_h = int(body_h * 0.88)
+                scale = target_h / max(1, lh)
+                nw = int(round(lw * scale))
+                nh = int(round(lh * scale))
+                max_em_w = int(largura * 0.20)
+                if nw > max_em_w:
+                    scale = max_em_w / max(1, lw)
+                    nw = int(round(lw * scale))
+                    nh = int(round(lh * scale))
+                lg_res = lg.resize((max(1, nw), max(1, nh)), Image.Resampling.LANCZOS)
+                lx = 48
+                ly = (body_h - nh) // 2
+                img.paste(lg_res, (lx, ly), lg_res)
+
+                # Texto horizontal da marca ao lado do emblema (fiel ao cabeçalho DF original)
+                titulo_top = str(ap_pad.get("tituloCapa") or emp.get("nomeFantasia") or "").strip().upper()
+                subtitulo_bot = str(ap_pad.get("subtituloCapa") or "").strip().upper()
+                if titulo_top and titulo_top == subtitulo_bot:
+                    subtitulo_bot = ""
+                tx = lx + nw + 28
+                max_text_w = max(200, int(largura * 0.56) - tx)
+
+                if titulo_top and subtitulo_bot:
+                    fs_top = 34
+                    tr_top = 3.0
+                    fs_bot = 56
+                    tr_bot = 5.0
+                    f_top = _load_pil_font(fs_top, bold=False)
+                    f_bot = _load_pil_font(fs_bot, bold=False)
+                    w_bot = _measure_spaced_text(draw, subtitulo_bot, f_bot, tr_bot)
+                    w_top = _measure_spaced_text(draw, titulo_top, f_top, tr_top)
+                    if max(w_bot, w_top) > max_text_w:
+                        fit = max_text_w / max(1.0, max(w_bot, w_top))
+                        fs_top = max(18, int(round(fs_top * fit)))
+                        fs_bot = max(26, int(round(fs_bot * fit)))
+                        tr_top *= fit
+                        tr_bot *= fit
+                        f_top = _load_pil_font(fs_top, bold=False)
+                        f_bot = _load_pil_font(fs_bot, bold=False)
+                    gap = 12
+                    total_bh = fs_top + gap + fs_bot
+                    ty0 = (body_h - total_bh) // 2 - 4
+                    _draw_spaced_text(draw, tx, ty0, titulo_top, f_top, (255, 255, 255, 255), tr_top)
+                    _draw_spaced_text(draw, tx, ty0 + fs_top + gap, subtitulo_bot, f_bot, (222, 191, 60, 255), tr_bot)
+                elif titulo_top:
+                    fs_top = 52
+                    tr_top = 4.0
+                    f_top = _load_pil_font(fs_top, bold=False)
+                    w_top = _measure_spaced_text(draw, titulo_top, f_top, tr_top)
+                    if w_top > max_text_w:
+                        fit = max_text_w / max(1.0, w_top)
+                        fs_top = max(24, int(round(fs_top * fit)))
+                        tr_top *= fit
+                        f_top = _load_pil_font(fs_top, bold=False)
+                    ty0 = (body_h - fs_top) // 2 - 4
+                    _draw_spaced_text(draw, tx, ty0, titulo_top, f_top, (222, 191, 60, 255), tr_top)
+            else:
+                clean_bytes = apexp._preparar_logo_transparente_png(logo_bytes, emblema_only=False)
+                lg = Image.open(io.BytesIO(clean_bytes)).convert("RGBA") if clean_bytes else raw_im
+                lw, lh = lg.size
+                target_h = int(body_h * 0.88)
+                scale = target_h / max(1, lh)
+                nw = int(round(lw * scale))
+                nh = int(round(lh * scale))
+                max_w = int(largura * 0.48)
+                if nw > max_w:
+                    scale = max_w / max(1, lw)
+                    nw = int(round(lw * scale))
+                    nh = int(round(lh * scale))
+                lg_res = lg.resize((max(1, nw), max(1, nh)), Image.Resampling.LANCZOS)
+                lx = 50
+                ly = (body_h - nh) // 2
+                img.paste(lg_res, (lx, ly), lg_res)
         except Exception:
             pass
 
     # Bloco de texto branco à direita (vindo exclusivamente do config.json)
-    emp = config.get("empresa", {}) or {}
     cnpj = (emp.get("cnpj") or "").strip()
     if prefixo_cnpj and cnpj and not cnpj.upper().startswith("CNPJ"):
         linha_cnpj = f"CNPJ {cnpj}"
@@ -527,7 +666,7 @@ def gerar_banner_cabecalho_png(
         line_h = 46
         total_th = len(linhas) * line_h
         y_cur = max(20, (body_h - total_th) // 2)
-        x_center = int(largura * 0.72)
+        x_center = int(largura * 0.76)
         for ln in linhas:
             bbox = draw.textbbox((0, 0), ln, font=font_info)
             tw = bbox[2] - bbox[0]

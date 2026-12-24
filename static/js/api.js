@@ -48,6 +48,246 @@ export function resolveThumbUrl(src) {
   return src;
 }
 
+// =============================================================================
+// Processamento de Logo no Cliente (Modo Nuvem — recorte + fundo transparente)
+// =============================================================================
+const _processedLogoCache = new Map();
+const _processedLogoMeta = new Map();
+const _processedLogoPending = new Map();
+
+function _resolveEffectiveLogoSrc(src) {
+  const emp = state.config?.empresa || {};
+  const logoAp = String(emp.logoApresentacao || "").trim();
+  const logoPad = String(emp.logoPadrao || "").trim();
+  const projLogo = String(state.projeto?.logo?.src || "").trim();
+  const raw = String(src || "").trim();
+
+  if (logoAp && (!raw || raw === logoPad || raw === projLogo || (!/^(storage:\/\/|data:|blob:|https?:)/i.test(raw) && state.cloudMode))) {
+    return logoAp;
+  }
+  if (state.cloudMode && raw && !/^(storage:\/\/|data:|blob:|https?:)/i.test(raw)) {
+    return logoAp || logoPad || "";
+  }
+  return raw || logoAp || logoPad || projLogo || "";
+}
+
+export function getProcessedLogoMeta(src) {
+  const eff = _resolveEffectiveLogoSrc(src);
+  const baseUrl = resolveImgUrl(eff, "display");
+  if (!baseUrl) return null;
+  return _processedLogoMeta.get(baseUrl) || null;
+}
+
+async function _loadImageFromUrlForCanvas(url) {
+  let objUrl = "";
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const blob = await resp.blob();
+    objUrl = URL.createObjectURL(blob);
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = reject;
+      im.src = objUrl;
+    });
+    return { img, cleanup: () => URL.revokeObjectURL(objUrl) };
+  } catch {
+    if (objUrl) URL.revokeObjectURL(objUrl);
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.crossOrigin = "anonymous";
+      im.onload = () => resolve(im);
+      im.onerror = reject;
+      im.src = url;
+    });
+    return { img, cleanup: () => {} };
+  }
+}
+
+function _processLogoCanvasData(img, mode) {
+  const w0 = img.naturalWidth || img.width;
+  const h0 = img.naturalHeight || img.height;
+  if (!w0 || !h0) return { dataUrl: "", isStacked: false };
+
+  const c = document.createElement("canvas");
+  c.width = w0;
+  c.height = h0;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const imgData = ctx.getImageData(0, 0, w0, h0);
+  const data = imgData.data;
+
+  const sampleX = w0 > 4 ? 2 : 0;
+  const sampleY = h0 > 4 ? 2 : 0;
+  const si = (sampleY * w0 + sampleX) * 4;
+  const c0r = data[si], c0g = data[si + 1], c0b = data[si + 2], c0a = data[si + 3];
+  const isDarkGreyBg = (
+    c0a > 200 &&
+    Math.abs(c0r - c0g) <= 10 &&
+    Math.abs(c0g - c0b) <= 10 &&
+    c0r >= 62 && c0r <= 105
+  );
+  const isStacked = isDarkGreyBg && (w0 > h0 * 1.6);
+
+  let cropX0 = 0, cropY0 = 0, cropX1 = w0, cropY1 = h0;
+
+  if (isDarkGreyBg) {
+    const bg = c0r;
+    if (mode === "logo_emblema" && w0 > h0 * 1.6) {
+      let minTopX = w0, maxTopX = 0;
+      const topLimitY = Math.floor(h0 * 0.50);
+      for (let y = 4; y < topLimitY; y++) {
+        for (let x = 4; x < w0 - 4; x++) {
+          const idx = (y * w0 + x) * 4;
+          const dist = Math.max(Math.abs(data[idx] - bg), Math.abs(data[idx + 1] - bg), Math.abs(data[idx + 2] - bg));
+          if (dist > 16) {
+            if (x < minTopX) minTopX = x;
+            if (x > maxTopX) maxTopX = x;
+          }
+        }
+      }
+      const xLo = minTopX <= maxTopX ? Math.max(4, minTopX - 10) : 4;
+      const xHi = minTopX <= maxTopX ? Math.min(w0 - 4, maxTopX + 10) : w0 - 4;
+
+      let yCut = Math.floor(h0 * 0.67);
+      let seenFg = false;
+      const yScanStart = Math.floor(h0 * 0.45);
+      const yScanEnd = Math.floor(h0 * 0.72);
+      for (let yy = yScanStart; yy < yScanEnd; yy++) {
+        let hasFg = false;
+        for (let xx = xLo; xx < xHi; xx += 2) {
+          const idx = (yy * w0 + xx) * 4;
+          const dist = Math.max(Math.abs(data[idx] - bg), Math.abs(data[idx + 1] - bg), Math.abs(data[idx + 2] - bg));
+          if (dist > 16) { hasFg = true; break; }
+        }
+        if (hasFg) seenFg = true;
+        else if (seenFg) { yCut = yy; break; }
+      }
+
+      let xsMin = w0, xsMax = 0, ysMin = h0, ysMax = 0;
+      for (let y = 4; y < yCut; y++) {
+        for (let x = xLo; x < xHi; x++) {
+          const idx = (y * w0 + x) * 4;
+          const dist = Math.max(Math.abs(data[idx] - bg), Math.abs(data[idx + 1] - bg), Math.abs(data[idx + 2] - bg));
+          if (dist > 16) {
+            if (x < xsMin) xsMin = x;
+            if (x > xsMax) xsMax = x;
+            if (y < ysMin) ysMin = y;
+            if (y > ysMax) ysMax = y;
+          }
+        }
+      }
+      if (xsMin <= xsMax && ysMin <= ysMax) {
+        const pad = 6;
+        cropX0 = Math.max(0, xsMin - pad);
+        cropY0 = Math.max(0, ysMin - pad);
+        cropX1 = Math.min(w0, xsMax + pad);
+        cropY1 = Math.min(yCut, ysMax + pad);
+      }
+    }
+
+    // Desmescla suave do fundo cinza na área de interesse
+    for (let y = cropY0; y < cropY1; y++) {
+      for (let x = cropX0; x < cropX1; x++) {
+        const idx = (y * w0 + x) * 4;
+        const a = data[idx + 3];
+        if (a === 0) continue;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        const dist = Math.max(Math.abs(r - bg), Math.abs(g - bg), Math.abs(b - bg));
+        if (dist <= 10) {
+          data[idx + 3] = 0;
+        } else {
+          const af = Math.min(1.0, (dist - 10.0) / 48.0);
+          data[idx] = Math.max(0, Math.min(255, Math.round((r - (1.0 - af) * bg) / af)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round((g - (1.0 - af) * bg) / af)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round((b - (1.0 - af) * bg) / af)));
+          data[idx + 3] = Math.round(af * 255);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  // Tight-crop final pelo bounding box de alpha > 12 dentro de [cropX0..cropX1, cropY0..cropY1]
+  let bx0 = cropX1, by0 = cropY1, bx1 = cropX0, by1 = cropY0;
+  for (let y = cropY0; y < cropY1; y++) {
+    for (let x = cropX0; x < cropX1; x++) {
+      const idx = (y * w0 + x) * 4;
+      if (data[idx + 3] > 12) {
+        if (x < bx0) bx0 = x;
+        if (x > bx1) bx1 = x;
+        if (y < by0) by0 = y;
+        if (y > by1) by1 = y;
+      }
+    }
+  }
+  if (bx0 <= bx1 && by0 <= by1) {
+    const pad = 4;
+    cropX0 = Math.max(0, bx0 - pad);
+    cropY0 = Math.max(0, by0 - pad);
+    cropX1 = Math.min(w0, bx1 + pad + 1);
+    cropY1 = Math.min(h0, by1 + pad + 1);
+  }
+
+  const outW = Math.max(1, cropX1 - cropX0);
+  const outH = Math.max(1, cropY1 - cropY0);
+  const out = document.createElement("canvas");
+  out.width = outW;
+  out.height = outH;
+  out.getContext("2d").drawImage(c, cropX0, cropY0, outW, outH, 0, 0, outW, outH);
+  return { dataUrl: out.toDataURL("image/png"), isStacked };
+}
+
+export function resolveLogoProcessedUrl(src, mode = "logo_emblema", onReady = null) {
+  const effectiveSrc = _resolveEffectiveLogoSrc(src);
+  if (!effectiveSrc) return "";
+  if (state.serverMode && !effectiveSrc.startsWith("storage://")) {
+    const pd = state.projeto?.pastaProjeto ? `&projectDir=${encodeURIComponent(state.projeto.pastaProjeto)}` : "";
+    return `/api/imagem?src=${encodeURIComponent(effectiveSrc)}&mode=${mode}${pd}`;
+  }
+  const baseUrl = resolveImgUrl(effectiveSrc, "display");
+  if (!baseUrl) return "";
+  const cacheKey = `${baseUrl}::${mode}`;
+  if (_processedLogoCache.has(cacheKey)) {
+    return _processedLogoCache.get(cacheKey);
+  }
+
+  let entry = _processedLogoPending.get(cacheKey);
+  if (entry) {
+    if (typeof onReady === "function") entry.callbacks.add(onReady);
+    return "";
+  }
+  const callbacks = new Set();
+  if (typeof onReady === "function") callbacks.add(onReady);
+  entry = { callbacks };
+  _processedLogoPending.set(cacheKey, entry);
+
+  _loadImageFromUrlForCanvas(baseUrl)
+    .then(({ img, cleanup }) => {
+      try {
+        const res = _processLogoCanvasData(img, mode);
+        _processedLogoMeta.set(baseUrl, { isStacked: res.isStacked });
+        _processedLogoCache.set(cacheKey, res.dataUrl || baseUrl);
+      } finally {
+        cleanup();
+      }
+      _processedLogoPending.delete(cacheKey);
+      entry.callbacks.forEach((cb) => {
+        try { cb(); } catch { /* ignore */ }
+      });
+    })
+    .catch(() => {
+      _processedLogoCache.set(cacheKey, baseUrl);
+      _processedLogoPending.delete(cacheKey);
+      entry.callbacks.forEach((cb) => {
+        try { cb(); } catch { /* ignore */ }
+      });
+    });
+
+  return "";
+}
+
 function cloudAuthHeaders(extra = {}) {
   const h = { "Content-Type": "application/json", ...extra };
   const tok = cloudGetAccessToken();
