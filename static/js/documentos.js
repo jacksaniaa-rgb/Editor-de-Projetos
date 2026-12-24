@@ -21,6 +21,7 @@ import {
   gerarContratoAPI,
   gerarOrcamentoAPI,
   gerarOrcamentoIaAPI,
+  importarOrcamentoArquivoAPI,
   proximoPedidoAPI,
   salvarConfigAPI,
   salvarProjetoSilencioso,
@@ -1009,6 +1010,8 @@ export function renderOrcamento() {
         <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar-ap" title="Puxa os ambientes da Apresentação já com o rascunho offline no padrão do estúdio">${iconSvg("presentation")}<span>Puxar da Apresentação</span></button>
         <button type="button" class="btn-outline btn-sm" id="orc-btn-ia" title="A IA analisa as fotos dos slides da Apresentação e escreve as descrições no seu padrão">${iconSvg("sparkles")}<span>Gerar pelas fotos (IA)</span></button>
         <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar" title="Importar ambientes e textos OBS do detalhamento">${iconSvg("layers")}<span>Puxar das Pranchas</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-importar-arq" title="Importar orçamento existente em Excel (.xlsx), Word (.docx) ou PDF">${iconSvg("upload")}<span>Importar (.xlsx/.docx/.pdf)</span></button>
+        <input type="file" id="orc-file-importar-arq" accept=".xlsx,.docx,.pdf" style="display:none;">
         <button type="button" class="btn-outline btn-sm" id="orc-btn-tabela" title="Consultar ou cadastrar medidas e valores de referência (uso interno)">${iconSvg("search")}<span>Base de Preços</span></button>
         <button type="button" class="btn-outline btn-sm" id="orc-btn-xlsx">${iconSvg("fileText")}<span>Gerar Excel (.xlsx)</span></button>
         <button type="button" class="btn-primary" id="orc-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF</span></button>
@@ -1777,6 +1780,148 @@ function wireOrcModeAndHistButtons(root) {
   });
   root.querySelector("#orc-btn-salvar-rev")?.addEventListener("click", abrirModalSalvarRevisao);
   root.querySelector("#orc-btn-historico")?.addEventListener("click", abrirModalHistoricoOrcamento);
+  const btnImpArq = root.querySelector("#orc-btn-importar-arq");
+  const fileImpArq = root.querySelector("#orc-file-importar-arq");
+  if (btnImpArq && fileImpArq && !btnImpArq.dataset.boundImp) {
+    btnImpArq.dataset.boundImp = "1";
+    btnImpArq.addEventListener("click", () => fileImpArq.click());
+    fileImpArq.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) await handleImportarArquivoOrcamento(f, btnImpArq);
+    });
+  }
+}
+
+async function handleImportarArquivoOrcamento(file, btnEl) {
+  const oldHtml = btnEl?.innerHTML || "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `${iconSvg("upload")}<span>Lendo arquivo...</span>`;
+  }
+  try {
+    const res = await importarOrcamentoArquivoAPI(file);
+    if (!res.ok) {
+      emit("toast", { msg: res.error || "Não foi possível ler este arquivo.", type: "err" });
+      return;
+    }
+    const importados = Array.isArray(res.itens) ? res.itens : [];
+    if (!importados.length) {
+      const av = (res.avisos || []).join(" ") || "Nenhum ambiente com valor foi encontrado.";
+      emit("toast", { msg: av, type: "warn" });
+      return;
+    }
+
+    const orc = state.projeto.orcamento;
+    const aplicarImportacao = (modo) => {
+      if (modo === "substituir" && (orc.itens || []).length > 0) {
+        const nextNum = (orc.historico || []).reduce((mx, h) => Math.max(mx, Number(h.numero) || 0), 0) + 1;
+        orc.historico = Array.isArray(orc.historico) ? orc.historico : [];
+        orc.historico.unshift({
+          id: uid("rev"),
+          numero: nextNum,
+          dataHora: agoraDataHoraBR(),
+          nota: `Backup automático antes de importar ${res.filename || "arquivo"}`,
+          total: calcTotalItensOrcamento(),
+          margemPadrao: cloneJson(getMargemPadraoOrc()),
+          itens: cloneJson(orc.itens || [])
+        });
+      }
+
+      if (!String(orc.cliente || "").trim() && res.cliente) {
+        orc.cliente = res.cliente;
+        if (state.projeto.contrato && !String(state.projeto.contrato.nome || "").trim()) {
+          state.projeto.contrato.nome = res.cliente;
+        }
+      }
+      if (!String(orc.data || "").trim() && res.data) orc.data = res.data;
+      if (res.validadeDias && (!orc.validadeDias || modo === "substituir")) {
+        orc.validadeDias = Number(res.validadeDias) || 7;
+      }
+
+      const novosItens = importados.map(it => ({
+        id: uid("item"),
+        ambiente: it.ambiente || it.titulo || "Ambiente",
+        titulo: it.titulo || it.ambiente || "Ambiente",
+        descricao: it.descricao || "",
+        valor: round2(parseNumBR(it.valor)),
+        valorMarcenaria: round2(parseNumBR(it.valor)),
+        quantidade: Math.max(1, parseInt(it.quantidade || 1, 10) || 1)
+      }));
+
+      if (modo === "adicionar") {
+        orc.itens = [...(orc.itens || []), ...novosItens];
+      } else {
+        orc.itens = novosItens;
+      }
+
+      syncContratoTotalsFromOrcamento();
+      touchProjeto();
+      renderOrcamento();
+      emit("toast", {
+        msg: `${novosItens.length} ambiente(s) importado(s) de ${res.filename} (${formatarBRL(res.total)}).`,
+        type: "ok"
+      });
+    };
+
+    if (!(orc.itens || []).length) {
+      aplicarImportacao("substituir");
+      return;
+    }
+
+    // Já existem itens: mostra prévia e pergunta se adiciona ou substitui
+    const oldModal = document.getElementById("modal-orc-import-prev");
+    if (oldModal) oldModal.remove();
+    const bd = document.createElement("div");
+    bd.id = "modal-orc-import-prev";
+    bd.className = "modal-backdrop open";
+    bd.innerHTML = `
+      <div class="modal-box modal-lg">
+        <div class="modal-head-row">
+          <div>
+            <div class="hero-eyebrow" style="margin-bottom:2px;">IMPORTAÇÃO DE ORÇAMENTO (${escapeHtml((res.origem || "").toUpperCase())})</div>
+            <div class="modal-title">${escapeHtml(res.filename)}</div>
+          </div>
+          <button type="button" class="btn-outline btn-sm" id="imp-prev-close">Fechar</button>
+        </div>
+        <div class="modal-msg" style="margin:6px 0 10px;">
+          Encontramos <b>${importados.length} ambiente(s)</b> totalizando <b>${formatarBRL(res.total)}</b>${res.cliente ? ` · Cliente no arquivo: <b>${escapeHtml(res.cliente)}</b>` : ""}.
+        </div>
+        <div class="orc-import-preview-wrap">
+          <table class="orc-rev-items-table">
+            <thead><tr><th>Ambiente</th><th>Descrição</th><th class="num">Valor</th></tr></thead>
+            <tbody>
+              ${importados.map(it => `
+                <tr>
+                  <td style="white-space:nowrap;"><b>${escapeHtml(it.titulo || it.ambiente || "")}</b></td>
+                  <td style="color:var(--text-muted);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.descricao || "—")}</td>
+                  <td class="num" style="white-space:nowrap;"><b>${formatarBRL(it.valor)}</b></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-actions" style="margin-top:14px;flex-wrap:wrap;gap:8px;justify-content:space-between;">
+          <span style="font-size:11.5px;color:var(--text-muted);">Ao substituir, salvamos automaticamente um backup no Histórico.</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-outline btn-sm" id="imp-prev-add">Adicionar aos atuais</button>
+            <button type="button" class="btn-primary btn-sm" id="imp-prev-replace">Substituir itens atuais</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(bd);
+    const close = () => bd.remove();
+    bd.addEventListener("click", (e) => { if (e.target === bd) close(); });
+    bd.querySelector("#imp-prev-close")?.addEventListener("click", close);
+    bd.querySelector("#imp-prev-add")?.addEventListener("click", () => { close(); aplicarImportacao("adicionar"); });
+    bd.querySelector("#imp-prev-replace")?.addEventListener("click", () => { close(); aplicarImportacao("substituir"); });
+  } catch (err) {
+    emit("toast", { msg: "Erro ao importar arquivo: " + (err?.message || err), type: "err" });
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = oldHtml;
+    }
+  }
 }
 
 function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {

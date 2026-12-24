@@ -76,8 +76,131 @@ const ativState = {
   collapsedGroups: new Set(),
   quickCliente: "",
   quickStatus: "a_fazer",
-  editingItem: null
+  editingItem: null,
+  voiceAutoSave: localStorage.getItem("ed_voice_auto_save") !== "0",
+  isListening: false,
+  recognition: null
 };
+
+function stopVoiceRecognition() {
+  if (ativState.recognition) {
+    try { ativState.recognition.stop(); } catch { /* ignore */ }
+    ativState.recognition = null;
+  }
+  ativState.isListening = false;
+  const btn = document.getElementById("ativ-btn-mic");
+  if (btn) {
+    btn.classList.remove("recording");
+    btn.innerHTML = `${iconSvg("mic")}<span>Falar</span>`;
+  }
+}
+
+export function parseComandoVozPendencia(textoBruto, projetos = []) {
+  const raw = String(textoBruto || "").trim();
+  const norm = normKey(raw);
+  const out = {
+    titulo: raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "",
+    cliente: "",
+    projetoId: null,
+    status: "a_fazer",
+    prioridade: "media",
+    prazo: null
+  };
+  if (!norm) return out;
+
+  // 1) Status / Prioridade
+  if (/\b(urgente|urgencia|pra ontem|prioridade alta|super urgente)\b/.test(norm)) {
+    out.status = "urgente";
+    out.prioridade = "alta";
+  } else if (/\b(aguardando|esperando|pendente de resposta)\b/.test(norm)) {
+    out.status = "aguardando";
+  } else if (/\b(fazendo|em andamento)\b/.test(norm)) {
+    out.status = "fazendo";
+  } else if (/\b(prioridade baixa|sem pressa)\b/.test(norm)) {
+    out.prioridade = "baixa";
+  }
+
+  // 2) Prazo natural (pt-BR)
+  const hoje = new Date();
+  hoje.setHours(0, 0, 0, 0);
+  const fmtIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (/\bdepois de amanha\b/.test(norm)) {
+    const d = new Date(hoje); d.setDate(d.getDate() + 2); out.prazo = fmtIso(d);
+  } else if (/\bamanha\b/.test(norm)) {
+    const d = new Date(hoje); d.setDate(d.getDate() + 1); out.prazo = fmtIso(d);
+  } else if (/\bhoje\b/.test(norm)) {
+    out.prazo = fmtIso(hoje);
+  } else {
+    const mDate = norm.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+    const mDia = norm.match(/\bdia\s+(\d{1,2})\b/);
+    if (mDate) {
+      const dd = Number(mDate[1]);
+      const mm = Number(mDate[2]);
+      let yy = mDate[3] ? Number(mDate[3]) : hoje.getFullYear();
+      if (yy < 100) yy += 2000;
+      if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+        out.prazo = `${yy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+      }
+    } else if (mDia) {
+      const dd = Number(mDia[1]);
+      if (dd >= 1 && dd <= 31) {
+        const d = new Date(hoje.getFullYear(), hoje.getMonth(), dd);
+        if (d < hoje) d.setMonth(d.getMonth() + 1);
+        out.prazo = fmtIso(d);
+      }
+    } else {
+      const diasSem = { domingo: 0, segunda: 1, terca: 2, quarta: 3, quinta: 4, sexta: 5, sabado: 6 };
+      for (const [nomeDia, dow] of Object.entries(diasSem)) {
+        if (new RegExp(`\\b${nomeDia}(?:-feira|\\s+feira)?\\b`).test(norm)) {
+          let diff = (dow - hoje.getDay() + 7) % 7;
+          if (diff === 0) diff = 7;
+          const d = new Date(hoje); d.setDate(d.getDate() + diff);
+          out.prazo = fmtIso(d);
+          break;
+        }
+      }
+    }
+  }
+
+  // 3) Cliente (match por nome completo ou primeiro nome contra projetos existentes)
+  const words = norm.split(/[^a-z0-9]+/).filter(Boolean);
+  let bestProj = null;
+  let bestScore = 0;
+  for (const p of (projetos || [])) {
+    const pName = String(p.cliente || "").trim();
+    const pNorm = normKey(pName);
+    if (!pNorm) continue;
+    if (norm.includes(pNorm) && pNorm.length > bestScore) {
+      bestProj = p;
+      bestScore = pNorm.length + 100;
+      continue;
+    }
+    const pTokens = pNorm.split(/\s+/).filter(t => t.length >= 3);
+    if (pTokens.length) {
+      const first = pTokens[0];
+      const aliases = [first];
+      // Apelidos comuns (ani <-> anny)
+      if (first === "ani") aliases.push("anny", "anne", "any");
+      if (first === "anny") aliases.push("ani", "any");
+      for (const al of aliases) {
+        if (words.includes(al) && al.length > bestScore) {
+          bestProj = p;
+          bestScore = al.length;
+        }
+      }
+    }
+  }
+  if (bestProj) {
+    out.cliente = bestProj.cliente;
+    out.projetoId = state.cloudMode ? bestProj.id : (bestProj.projetoId || null);
+  } else {
+    // Fallback se falar "cliente <nome>"
+    const mCli = raw.match(/\bcliente\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+)?)/i);
+    if (mCli) out.cliente = mCli[1].trim();
+  }
+
+  return out;
+}
 
 // =============================================================================
 // Helpers
@@ -1325,7 +1448,10 @@ export async function renderAtividades(forceReload = false) {
       </div>
 
       <form class="doc-card monday-quick-add" id="ativ-quick-form">
-        <input type="text" id="ativ-q-titulo" placeholder="+ Nova pendência (ex.: Confirmar puxadores, revisar corte da ilha...)" style="flex:2 1 220px;" required>
+        <button type="button" class="btn-mic" id="ativ-btn-mic" title="Falar pendência pelo microfone (ex.: 'fazer projeto da Ani urgente para amanhã')">
+          ${iconSvg("mic")}<span>Falar</span>
+        </button>
+        <input type="text" id="ativ-q-titulo" placeholder="+ Nova pendência (ou clique em Falar)..." style="flex:2 1 220px;" required>
         <input type="text" id="ativ-q-cliente" list="ativ-q-cli-dl" value="${escapeHtml(ativState.quickCliente)}" placeholder="Cliente (opcional)" style="flex:1 1 150px;">
         <datalist id="ativ-q-cli-dl">${cliListHtml}</datalist>
         <select id="ativ-q-status" style="width:130px;">
@@ -1336,6 +1462,10 @@ export async function renderAtividades(forceReload = false) {
         </select>
         <input type="date" id="ativ-q-prazo" style="width:140px;" aria-label="Prazo">
         <button type="submit" class="btn-primary btn-sm">+ Adicionar</button>
+        <label class="voice-auto-lbl" title="Quando ligado, salva automaticamente assim que você terminar de falar">
+          <input type="checkbox" id="ativ-voice-auto" ${ativState.voiceAutoSave ? "checked" : ""}>
+          <span>Salvar ao falar</span>
+        </label>
       </form>
 
       <div class="ativ-controls-bar">
@@ -1369,6 +1499,113 @@ function wireAtividadesEvents(root) {
       if (ativState.kpiFilter === "concluidas") ativState.showConcluidas = true;
       renderAtividades();
     });
+  });
+
+  root.querySelector("#ativ-voice-auto")?.addEventListener("change", (e) => {
+    ativState.voiceAutoSave = e.target.checked;
+    try { localStorage.setItem("ed_voice_auto_save", e.target.checked ? "1" : "0"); } catch { /* ignore */ }
+  });
+
+  root.querySelector("#ativ-btn-mic")?.addEventListener("click", () => {
+    if (ativState.isListening) {
+      stopVoiceRecognition();
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      emit("toast", { msg: "Seu navegador não suporta ditado por voz. Use Google Chrome ou Edge.", type: "warn" });
+      return;
+    }
+    const btn = document.getElementById("ativ-btn-mic");
+    const qTit = document.getElementById("ativ-q-titulo");
+    const qCli = document.getElementById("ativ-q-cliente");
+    const qSt = document.getElementById("ativ-q-status");
+    const qPr = document.getElementById("ativ-q-prio");
+    const qPz = document.getElementById("ativ-q-prazo");
+
+    const rec = new SR();
+    rec.lang = "pt-BR";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalTxt = "";
+    let lastTranscript = "";
+
+    ativState.recognition = rec;
+    ativState.isListening = true;
+    if (btn) {
+      btn.classList.add("recording");
+      btn.innerHTML = `${iconSvg("mic")}<span>Ouvindo...</span>`;
+    }
+
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const t = res[0]?.transcript || "";
+        if (res.isFinal) finalTxt += t + " ";
+        else interim += t;
+      }
+      lastTranscript = (finalTxt + interim).trim();
+      if (qTit) qTit.value = lastTranscript;
+    };
+
+    rec.onerror = (ev) => {
+      stopVoiceRecognition();
+      if (ev.error === "not-allowed") {
+        emit("toast", { msg: "Permissão do microfone negada no navegador. Libere o microfone no ícone de cadeado da barra de endereço.", type: "err" });
+      } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
+        emit("toast", { msg: "Erro no microfone: " + ev.error, type: "warn" });
+      }
+    };
+
+    rec.onend = async () => {
+      stopVoiceRecognition();
+      const spoken = (finalTxt || lastTranscript).trim();
+      if (!spoken) return;
+      const parsed = parseComandoVozPendencia(spoken, ativState.projetosCache);
+      if (qTit) qTit.value = parsed.titulo;
+      if (qCli && parsed.cliente) qCli.value = parsed.cliente;
+      if (qSt && parsed.status !== "concluido") qSt.value = parsed.status;
+      if (qPr) qPr.value = parsed.prioridade;
+      if (qPz && parsed.prazo) qPz.value = parsed.prazo;
+
+      const resumoTags = [
+        parsed.cliente ? `Cliente: ${parsed.cliente}` : "",
+        parsed.status !== "a_fazer" ? STATUS_ATIV[parsed.status].label : "",
+        parsed.prazo ? `Prazo: ${fmtPrazoCurto(parsed.prazo)}` : ""
+      ].filter(Boolean).join(" · ");
+
+      if (ativState.voiceAutoSave) {
+        try {
+          const payload = {
+            titulo: parsed.titulo,
+            cliente: parsed.cliente,
+            projeto_id: parsed.projetoId || null,
+            status: parsed.status,
+            prioridade: parsed.prioridade,
+            prazo: parsed.prazo || null,
+            responsavel: state.cloudMember?.nome || "",
+            observacoes: ""
+          };
+          const saved = await salvarAtividadeAPI(payload);
+          ativState.items.unshift(saved);
+          updateSidebarGestaoBadges();
+          emit("toast", { msg: `Pendência salva por voz!${resumoTags ? " " + resumoTags : ""}`, type: "ok" });
+          renderAtividades();
+        } catch (err) {
+          emit("toast", { msg: "Erro ao salvar pendência por voz: " + err.message, type: "err" });
+        }
+      } else {
+        emit("toast", { msg: `Voz entendida!${resumoTags ? " " + resumoTags + " ·" : ""} Confira e clique em + Adicionar.`, type: "ok" });
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (err) {
+      stopVoiceRecognition();
+      emit("toast", { msg: "Não foi possível iniciar o microfone: " + err.message, type: "err" });
+    }
   });
 
   root.querySelector("#ativ-quick-form")?.addEventListener("submit", async (e) => {

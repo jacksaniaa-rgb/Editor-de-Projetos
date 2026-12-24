@@ -31,6 +31,7 @@ from PIL import Image
 import documentos_export as docexp
 import apresentacao_export as apexp
 import orcamento_ia as orcia
+import orcamento_import as orcimp
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = (APP_DIR / "static").resolve()
@@ -1819,6 +1820,20 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "opened": str(target)})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+            return
+
+        if parsed.path == "/api/importar-orcamento-arquivo":
+            try:
+                body = self._read_json_body()
+                filename = str(body.get("filename") or "orcamento.xlsx")
+                b64 = str(body.get("dataBase64") or "")
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                raw = base64.b64decode(b64) if b64 else b""
+                res = orcimp.importar_orcamento_arquivo(raw, filename)
+                self._send_json(res)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
             return
 
         if parsed.path == "/api/exportar-pdf":

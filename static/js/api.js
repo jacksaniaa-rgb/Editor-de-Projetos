@@ -594,6 +594,19 @@ export async function testarIaAPI(apiKey, modelo) {
   return resp.json();
 }
 
+export async function importarOrcamentoArquivoAPI(file) {
+  const dataUrl = await readFileAsDataUrl(file);
+  const resp = await fetch("/api/importar-orcamento-arquivo", {
+    method: "POST",
+    headers: state.cloudMode ? cloudAuthHeaders() : { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: file.name,
+      dataBase64: dataUrl
+    })
+  });
+  return resp.json();
+}
+
 // =============================================================================
 // Gestão: Comissões & Atividades (Nuvem / Local / Fallback offline)
 // =============================================================================

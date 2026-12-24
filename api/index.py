@@ -29,6 +29,7 @@ import apresentacao_export as apexp  # noqa: E402
 import cloud_media as cm  # noqa: E402
 import documentos_export as docex  # noqa: E402
 import orcamento_ia as orcia  # noqa: E402
+import orcamento_import as orcimp  # noqa: E402
 
 
 def _safe_filename(name: str, fallback: str = "documento") -> str:
@@ -370,6 +371,17 @@ class handler(BaseHTTPRequestHandler):
                         "cliente": gerado.get("cliente") or cliente,
                         "resumo": resumo,
                     })
+                return
+
+            if path == "/api/importar-orcamento-arquivo":
+                body = self._read_json()
+                filename = str(body.get("filename") or "orcamento.xlsx")
+                b64 = str(body.get("dataBase64") or "")
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                raw = base64.b64decode(b64) if b64 else b""
+                res = orcimp.importar_orcamento_arquivo(raw, filename)
+                self._send_json(res)
                 return
 
             self._send_json({"ok": False, "error": f"Rota não encontrada: {path}"}, 404)
