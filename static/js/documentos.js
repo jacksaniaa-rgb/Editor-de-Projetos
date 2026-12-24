@@ -627,6 +627,17 @@ export function ensureDocStructures() {
   if (!Array.isArray(orc.obsItens)) {
     orc.obsItens = cloneJson(cfg.orcamentoPadrao?.obsItens || []);
   }
+  if (!orc.margemPadrao || typeof orc.margemPadrao !== "object") {
+    orc.margemPadrao = { etapas: 2, pct: 12 };
+  } else {
+    const et = parseInt(orc.margemPadrao.etapas, 10);
+    const pc = parseNumBR(orc.margemPadrao.pct);
+    orc.margemPadrao.etapas = Number.isFinite(et) ? Math.max(0, Math.min(6, et)) : 2;
+    orc.margemPadrao.pct = Number.isFinite(pc) && pc >= 0 ? pc : 12;
+  }
+  if (!Array.isArray(orc.historico)) {
+    orc.historico = [];
+  }
 
   if (!proj.contrato) {
     proj.contrato = {
@@ -674,6 +685,62 @@ function calcTotalItensOrcamento() {
 // =============================================================================
 
 const expandedAcessoriosIds = new Set();
+let orcSubView = "cliente"; // 'cliente' | 'custos'
+
+function getMargemPadraoOrc() {
+  const mp = state.projeto?.orcamento?.margemPadrao;
+  if (!mp || typeof mp !== "object") return { etapas: 2, pct: 12 };
+  const et = parseInt(mp.etapas, 10);
+  const pc = parseNumBR(mp.pct);
+  return {
+    etapas: Number.isFinite(et) ? Math.max(0, Math.min(6, et)) : 2,
+    pct: Number.isFinite(pc) && pc >= 0 ? pc : 12
+  };
+}
+
+function calcMdfComMargem(bruto, etapas, pct) {
+  let v = Math.max(0, parseNumBR(bruto));
+  const n = Math.max(0, Math.min(6, parseInt(etapas, 10) || 0));
+  const p = Math.max(0, parseNumBR(pct));
+  for (let i = 0; i < n; i++) {
+    v = round2(v * (1 + p / 100));
+  }
+  return round2(v);
+}
+
+function calcFatorMargemInfo(etapas, pct) {
+  const n = Math.max(0, Math.min(6, parseInt(etapas, 10) || 0));
+  const p = Math.max(0, parseNumBR(pct));
+  const fator = Math.pow(1 + p / 100, n);
+  const pctTotal = (fator - 1) * 100;
+  return {
+    fator,
+    fatorStr: fator.toFixed(4).replace(".", ","),
+    pctTotalStr: pctTotal.toFixed(2).replace(".", ",")
+  };
+}
+
+function getMargemItem(it) {
+  const padrao = getMargemPadraoOrc();
+  const hasCustom = it && it.margemEtapas !== undefined && it.margemEtapas !== null && String(it.margemEtapas).trim() !== "";
+  if (hasCustom) {
+    const et = Math.max(0, Math.min(6, parseInt(it.margemEtapas, 10) || 0));
+    const pc = (it.margemPct !== undefined && it.margemPct !== null && String(it.margemPct).trim() !== "")
+      ? Math.max(0, parseNumBR(it.margemPct))
+      : padrao.pct;
+    return { etapas: et, pct: pc, herdada: false };
+  }
+  return { etapas: padrao.etapas, pct: padrao.pct, herdada: true };
+}
+
+function agoraDataHoraBR() {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm}/${d.getFullYear()} ${hh}:${mi}`;
+}
 
 function getValorLedMetroPadrao() {
   const v = parseNumBR(state.config?.orcamentoPadrao?.valorLedMetro);
@@ -744,41 +811,124 @@ function calcAcessoriosItem(it) {
 
 function recalcularValorItem(it) {
   const c = calcAcessoriosItem(it);
-  if (it.valorMarcenaria === undefined && !c.hasAny) {
+  const m = getMargemItem(it);
+  const hasMdfBruto = it.valorMdfBruto !== undefined && it.valorMdfBruto !== null && String(it.valorMdfBruto).trim() !== "";
+  const hasManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
+
+  if (!hasMdfBruto && !hasManual && it.valorMarcenaria === undefined && !c.hasAny) {
     const val = parseNumBR(it.valor);
-    return { base: val, ...c, valorFinal: val };
+    return {
+      mdfBruto: null,
+      mdfComMargem: val,
+      base: val,
+      margem: m,
+      ...c,
+      valorCalculado: val,
+      isManual: false,
+      valorFinal: val
+    };
   }
-  const mdfEmpty = String(it.valorMarcenaria ?? "").trim() === "";
-  const base = Math.max(0, parseNumBR(it.valorMarcenaria));
-  if (mdfEmpty && c.totalAcessorios === 0) {
+
+  let mdfBruto = null;
+  let mdfComMargem = 0;
+  let mdfEmpty = false;
+
+  if (hasMdfBruto) {
+    mdfBruto = Math.max(0, parseNumBR(it.valorMdfBruto));
+    mdfComMargem = calcMdfComMargem(mdfBruto, m.etapas, m.pct);
+    it.valorMarcenaria = mdfComMargem;
+  } else {
+    mdfEmpty = String(it.valorMarcenaria ?? "").trim() === "";
+    mdfComMargem = Math.max(0, parseNumBR(it.valorMarcenaria));
+  }
+
+  const valorCalculado = round2(mdfComMargem + c.totalAcessorios);
+
+  if (hasManual) {
+    it.valor = round2(Math.max(0, parseNumBR(it.valorManual)));
+  } else if (mdfBruto === null && mdfEmpty && c.totalAcessorios === 0) {
     it.valor = "";
   } else {
-    it.valor = round2(base + c.totalAcessorios);
+    it.valor = valorCalculado;
   }
-  return { base, ...c, valorFinal: parseNumBR(it.valor) };
+
+  return {
+    mdfBruto,
+    mdfComMargem,
+    base: mdfComMargem,
+    margem: m,
+    ...c,
+    valorCalculado,
+    isManual: hasManual,
+    valorFinal: parseNumBR(it.valor)
+  };
 }
 
 function calcResumoInternoOrcamento() {
   const itens = state.projeto.orcamento?.itens || [];
   let totalMdf = 0;
+  let totalMdfBruto = 0;
+  let totalMdfComMargem = 0;
+  let totalLed = 0;
+  let totalVidro = 0;
+  let totalMetalon = 0;
+  let totalExtras = 0;
   let totalAcessorios = 0;
+  let totalCalculado = 0;
   let totalGeral = 0;
   let temAcessorios = false;
+  let temCustosInternos = false;
+  let qtdManuais = 0;
+  let qtdACotar = 0;
+
   for (const it of itens) {
     const c = calcAcessoriosItem(it);
+    const hasMdfBruto = it.valorMdfBruto !== undefined && it.valorMdfBruto !== null && String(it.valorMdfBruto).trim() !== "";
+    const hasManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
     if (c.totalAcessorios > 0) temAcessorios = true;
-    const base = it.valorMarcenaria !== undefined
-      ? Math.max(0, parseNumBR(it.valorMarcenaria))
-      : Math.max(0, parseNumBR(it.valor) - c.totalAcessorios);
+    if (hasMdfBruto || hasManual || c.totalAcessorios > 0) temCustosInternos = true;
+    if (hasManual) qtdManuais++;
+    if (it.aCotar) qtdACotar++;
+
+    const m = getMargemItem(it);
+    const base = hasMdfBruto
+      ? calcMdfComMargem(it.valorMdfBruto, m.etapas, m.pct)
+      : (it.valorMarcenaria !== undefined
+        ? Math.max(0, parseNumBR(it.valorMarcenaria))
+        : Math.max(0, parseNumBR(it.valor) - c.totalAcessorios));
+
+    const brutoLine = hasMdfBruto ? Math.max(0, parseNumBR(it.valorMdfBruto)) : base;
+    const calcLine = round2(base + c.totalAcessorios);
+    const finalLine = parseNumBR(it.valor);
+
     totalMdf += base;
+    totalMdfBruto += brutoLine;
+    totalMdfComMargem += base;
+    totalLed += c.ledTotal;
+    totalVidro += c.vidroTotal;
+    totalMetalon += c.metalonTotal;
+    totalExtras += c.extrasTotal;
     totalAcessorios += c.totalAcessorios;
-    totalGeral += parseNumBR(it.valor);
+    totalCalculado += calcLine;
+    totalGeral += finalLine;
   }
+
   return {
     totalMdf: round2(totalMdf),
+    totalMdfBruto: round2(totalMdfBruto),
+    totalMdfComMargem: round2(totalMdfComMargem),
+    totalLed: round2(totalLed),
+    totalVidro: round2(totalVidro),
+    totalMetalon: round2(totalMetalon),
+    totalExtras: round2(totalExtras),
     totalAcessorios: round2(totalAcessorios),
+    totalCalculado: round2(totalCalculado),
     totalGeral: round2(totalGeral),
-    temAcessorios
+    totalManualDiff: round2(totalGeral - totalCalculado),
+    qtdManuais,
+    qtdACotar,
+    temAcessorios,
+    temCustosInternos
   };
 }
 
@@ -828,24 +978,52 @@ export function renderOrcamento() {
   const root = document.getElementById("view-orcamento");
   if (!root) return;
   const orc = state.projeto.orcamento;
+  const resumoInit = calcResumoInternoOrcamento();
+  const histCount = (orc.historico || []).length;
+
+  const modeBarHtml = `
+    <div class="orc-mode-bar">
+      <div class="orc-mode-tabs" role="tablist" aria-label="Modo do orçamento">
+        <button type="button" class="orc-mode-btn ${orcSubView === "cliente" ? "active" : ""}" data-orc-view="cliente">
+          ${iconSvg("fileText")}<span>Orçamento do Cliente</span>
+        </button>
+        <button type="button" class="orc-mode-btn ${orcSubView === "custos" ? "active" : ""}" data-orc-view="custos">
+          ${iconSvg("table")}<span>Planilha de Custos (Interno)</span>
+          ${resumoInit.qtdACotar > 0 ? `<span class="orc-mode-badge">${resumoInit.qtdACotar} a cotar</span>` : ""}
+        </button>
+      </div>
+      <div class="orc-mode-actions">
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-salvar-rev" title="Salva uma foto deste orçamento com data e motivo">${iconSvg("save")}<span>Salvar Revisão</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-historico" title="Ver, comparar e restaurar versões anteriores">${iconSvg("history")}<span>Histórico (<span id="orc-hist-count">${histCount}</span>)</span></button>
+      </div>
+    </div>`;
+
+  const heroHtml = `
+    <section class="page-hero">
+      <div class="hero-copy">
+        <div class="hero-eyebrow">ORÇAMENTO COMERCIAL</div>
+        <h1 class="hero-title">Orçamento do Projeto</h1>
+        <p class="hero-sub">Defina os valores por ambiente. Os itens e descrições alimentam automaticamente o Contrato.</p>
+      </div>
+      <div class="hero-actions">
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar-ap" title="Puxa os ambientes da Apresentação já com o rascunho offline no padrão do estúdio">${iconSvg("presentation")}<span>Puxar da Apresentação</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-ia" title="A IA analisa as fotos dos slides da Apresentação e escreve as descrições no seu padrão">${iconSvg("sparkles")}<span>Gerar pelas fotos (IA)</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar" title="Importar ambientes e textos OBS do detalhamento">${iconSvg("layers")}<span>Puxar das Pranchas</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-tabela" title="Consultar ou cadastrar medidas e valores de referência (uso interno)">${iconSvg("search")}<span>Base de Preços</span></button>
+        <button type="button" class="btn-outline btn-sm" id="orc-btn-xlsx">${iconSvg("fileText")}<span>Gerar Excel (.xlsx)</span></button>
+        <button type="button" class="btn-primary" id="orc-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF</span></button>
+      </div>
+    </section>`;
+
+  if (orcSubView === "custos") {
+    renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml);
+    return;
+  }
 
   root.innerHTML = `
     <div class="doc-page-container">
-      <section class="page-hero">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">ORÇAMENTO COMERCIAL</div>
-          <h1 class="hero-title">Orçamento do Projeto</h1>
-          <p class="hero-sub">Defina os valores por ambiente. Os itens e descrições alimentam automaticamente o Contrato.</p>
-        </div>
-        <div class="hero-actions">
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar-ap" title="Puxa os ambientes da Apresentação já com o rascunho offline no padrão do estúdio">${iconSvg("presentation")}<span>Puxar da Apresentação</span></button>
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-ia" title="A IA analisa as fotos dos slides da Apresentação e escreve as descrições no seu padrão">${iconSvg("sparkles")}<span>Gerar pelas fotos (IA)</span></button>
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-puxar" title="Importar ambientes e textos OBS do detalhamento">${iconSvg("layers")}<span>Puxar das Pranchas</span></button>
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-tabela" title="Consultar ou cadastrar medidas e valores de referência (uso interno)">${iconSvg("search")}<span>Base de Preços</span></button>
-          <button type="button" class="btn-outline btn-sm" id="orc-btn-xlsx">${iconSvg("fileText")}<span>Gerar Excel (.xlsx)</span></button>
-          <button type="button" class="btn-primary" id="orc-btn-pdf">${iconSvg("fileDown")}<span>Gerar PDF</span></button>
-        </div>
-      </section>
+      ${heroHtml}
+      ${modeBarHtml}
 
       <div class="doc-columns">
         <div class="doc-form-col">
@@ -964,6 +1142,8 @@ export function renderOrcamento() {
         <div class="doc-item-head">
           <span class="doc-item-badge">#${idx + 1}</span>
           <span class="pill-tag ${hasVal ? "pill-ok" : "pill-warn"}">${hasVal ? "Valor informado" : "Sem valor"}</span>
+          ${it.aCotar ? `<span class="pill-tag pill-warn" title="Marcado para cotação de complemento">A cotar</span>` : ""}
+          ${(it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "") ? `<span class="orc-manual-badge" title="Valor ajustado manualmente na Planilha de Custos">Manual</span>` : ""}
           <input type="text" class="orc-it-titulo" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 170px;min-width:140px;font-weight:600;">
           <input type="number" step="0.01" min="0" class="orc-it-valor ${hasAc ? "orc-it-valor-calc" : ""}" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="Valor R$" ${hasAc ? 'readonly title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""} style="flex:0 0 120px;min-width:115px;text-align:right;">
           <div class="doc-item-tools">
@@ -1582,6 +1762,595 @@ export function renderOrcamento() {
   document.getElementById("orc-btn-pdf")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "pdf"));
   document.getElementById("orc-btn-xlsx")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "xlsx"));
   document.getElementById("orc-btn-tabela")?.addEventListener("click", () => openTabelaPrecosModal());
+  wireOrcModeAndHistButtons(root);
+}
+
+function wireOrcModeAndHistButtons(root) {
+  root.querySelectorAll("[data-orc-view]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.orcView === "custos" ? "custos" : "cliente";
+      if (next !== orcSubView) {
+        orcSubView = next;
+        renderOrcamento();
+      }
+    });
+  });
+  root.querySelector("#orc-btn-salvar-rev")?.addEventListener("click", abrirModalSalvarRevisao);
+  root.querySelector("#orc-btn-historico")?.addEventListener("click", abrirModalHistoricoOrcamento);
+}
+
+function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
+  const mp = getMargemPadraoOrc();
+  const fInfo = calcFatorMargemInfo(mp.etapas, mp.pct);
+  const resumo = calcResumoInternoOrcamento();
+  const ledPadrao = getValorLedMetroPadrao();
+
+  const buildRowsHtml = () => {
+    if (!(orc.itens || []).length) {
+      return `<tr><td colspan="9" class="empty-cell">Nenhum ambiente ainda. Clique em <b>+ Novo Ambiente</b> ou <b>Puxar da Apresentação</b>.</td></tr>`;
+    }
+    return orc.itens.map((it, idx) => {
+      const ac = calcAcessoriosItem(it);
+      const acObj = it.acessorios || {};
+      const m = getMargemItem(it);
+      const hasBruto = it.valorMdfBruto !== undefined && it.valorMdfBruto !== null && String(it.valorMdfBruto).trim() !== "";
+      const mdfBrutoStr = hasBruto ? String(it.valorMdfBruto) : "";
+      const mdfAtualHint = !hasBruto && parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) > 0
+        ? `atual: ${formatarBRL(parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor))}`
+        : "";
+      const mdfComM = hasBruto ? calcMdfComMargem(it.valorMdfBruto, m.etapas, m.pct) : Math.max(0, parseNumBR(it.valorMarcenaria !== undefined ? it.valorMarcenaria : it.valor) - (it.valorMarcenaria !== undefined ? 0 : ac.totalAcessorios));
+      const calcTotal = round2(mdfComM + ac.totalAcessorios);
+      const isManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
+      const finalValStr = isManual
+        ? String(it.valorManual)
+        : ((it.valor === "" || it.valor === null || it.valor === undefined) ? "" : String(it.valor));
+      const selVal = m.herdada ? "padrao" : String(m.etapas);
+      const extrasArr = Array.isArray(acObj.extras) ? acObj.extras : [];
+      const extraSingleStr = extrasArr.length === 1 && extrasArr[0].valor !== "" && extrasArr[0].valor !== null && extrasArr[0].valor !== undefined
+        ? String(extrasArr[0].valor)
+        : (extrasArr.length === 0 ? "" : String(ac.extrasTotal));
+
+      return `
+        <tr data-cidx="${idx}" class="${it.aCotar ? "row-acotar" : ""} ${isManual ? "row-manual" : ""}">
+          <td style="min-width:165px;">
+            <input type="text" class="orc-c-inp oc-tit" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente">
+            <div class="orc-c-amb-actions">
+              <button type="button" class="orc-acotar-btn ${it.aCotar ? "active" : ""}" data-idx="${idx}" title="Marcar ambiente com cotação pendente">${it.aCotar ? "● A cotar" : "A cotar"}</button>
+              <button type="button" class="btn-danger-outline btn-xs oc-del" data-idx="${idx}" title="Remover ambiente" style="padding:2px 5px;">${iconSvg("trash")}</button>
+            </div>
+          </td>
+          <td style="min-width:118px;">
+            <input type="number" step="0.01" min="0" class="orc-c-inp num oc-mdf-bruto" data-idx="${idx}" value="${escapeHtml(mdfBrutoStr)}" placeholder="0,00">
+            <div class="orc-cell-sub ${hasBruto ? "ok" : ""}" data-sub="mdf">${hasBruto ? `c/ margem: ${formatarBRL(mdfComM)}` : escapeHtml(mdfAtualHint || "Promob bruto")}</div>
+          </td>
+          <td style="min-width:112px;">
+            <select class="orc-c-sel oc-margem-sel" data-idx="${idx}" title="Margem composta sobre o MDF deste ambiente">
+              <option value="padrao" ${selVal === "padrao" ? "selected" : ""}>Padrão (${mp.etapas}×${mp.pct}%)</option>
+              <option value="0" ${selVal === "0" ? "selected" : ""}>Sem (0%)</option>
+              <option value="1" ${selVal === "1" ? "selected" : ""}>1× ${mp.pct}%</option>
+              <option value="2" ${selVal === "2" ? "selected" : ""}>2× ${mp.pct}%</option>
+              <option value="3" ${selVal === "3" ? "selected" : ""}>3× ${mp.pct}%</option>
+            </select>
+          </td>
+          <td style="min-width:96px;">
+            <input type="number" step="0.1" min="0" class="orc-c-inp num oc-led-m" data-idx="${idx}" value="${acObj.ledMetros === "" || acObj.ledMetros === null || acObj.ledMetros === undefined ? "" : escapeHtml(String(acObj.ledMetros))}" placeholder="0,0 m" title="Metros × ${formatarBRL(ac.ledUnit)}/m">
+            <div class="orc-cell-sub" data-sub="led">= ${formatarBRL(ac.ledTotal)}</div>
+          </td>
+          <td style="min-width:138px;">
+            <div class="orc-c-inline">
+              <input type="number" step="0.01" min="0" class="orc-c-inp num oc-vidro" data-idx="${idx}" value="${acObj.vidroLiquido === "" || acObj.vidroLiquido === null || acObj.vidroLiquido === undefined ? "" : escapeHtml(String(acObj.vidroLiquido))}" placeholder="Líq. R$">
+              <button type="button" class="orc-c-mini-btn ${ac.vidroMult === 2 ? "active" : ""} oc-vmult" data-idx="${idx}" title="Alternar ×2 ou ×1 (líquido)">${ac.vidroMult === 2 ? "×2" : "×1"}</button>
+              <button type="button" class="orc-c-mini-btn oc-ref" data-idx="${idx}" data-cat="vidro" title="Base de Preços">${iconSvg("search")}</button>
+            </div>
+            <div class="orc-cell-sub" data-sub="vidro">= ${formatarBRL(ac.vidroTotal)}</div>
+          </td>
+          <td style="min-width:116px;">
+            <div class="orc-c-inline">
+              <input type="number" step="0.01" min="0" class="orc-c-inp num oc-metalon" data-idx="${idx}" value="${acObj.metalonValor === "" || acObj.metalonValor === null || acObj.metalonValor === undefined ? "" : escapeHtml(String(acObj.metalonValor))}" placeholder="0,00">
+              <button type="button" class="orc-c-mini-btn oc-ref" data-idx="${idx}" data-cat="metalon" title="Base de Preços">${iconSvg("search")}</button>
+            </div>
+            <div class="orc-cell-sub" data-sub="metalon">${ac.metalonTotal > 0 ? `= ${formatarBRL(ac.metalonTotal)}` : "—"}</div>
+          </td>
+          <td style="min-width:104px;">
+            <input type="number" step="0.01" min="0" class="orc-c-inp num oc-extra" data-idx="${idx}" value="${escapeHtml(extraSingleStr)}" placeholder="0,00" ${extrasArr.length > 1 ? 'readonly title="Múltiplos extras cadastrados — edite no modo Orçamento do Cliente"' : ""}>
+            <div class="orc-cell-sub" data-sub="extra">${extrasArr.length > 1 ? `${extrasArr.length} itens` : (ac.extrasTotal > 0 ? `= ${formatarBRL(ac.extrasTotal)}` : "—")}</div>
+          </td>
+          <td style="min-width:138px;">
+            <div class="orc-c-inline">
+              <input type="number" step="0.01" min="0" class="orc-c-inp num final oc-final ${isManual ? "manual" : ""}" data-idx="${idx}" value="${escapeHtml(finalValStr)}" placeholder="0,00" title="Digite aqui para colocar um valor manual (chutado)">
+              ${isManual ? `<button type="button" class="orc-reset-manual-btn oc-reset-manual" data-idx="${idx}" title="Voltar para o valor calculado (${formatarBRL(calcTotal)})">↺</button>` : ""}
+            </div>
+            <div class="orc-cell-sub ${isManual ? "manual" : ""}" data-sub="final">${isManual ? `Manual · Calc: ${formatarBRL(calcTotal)}` : "Automático"}</div>
+          </td>
+        </tr>`;
+    }).join("");
+  };
+
+  root.innerHTML = `
+    <div class="doc-page-container">
+      ${heroHtml}
+      ${modeBarHtml}
+
+      <div class="doc-card orc-custos-top-card">
+        <div class="orc-margem-bar">
+          <div class="orc-margem-box">
+            <span>Margem composta sobre o MDF:</span>
+            <input type="number" min="0" max="6" step="1" id="oc-mp-etapas" value="${mp.etapas}" aria-label="Etapas de margem">
+            <span>×</span>
+            <input type="number" min="0" max="100" step="0.5" id="oc-mp-pct" value="${mp.pct}" aria-label="Percentual por etapa">
+            <span>%</span>
+            <span class="orc-margem-factor" id="oc-mp-factor">= ×${fInfo.fatorStr} (+${fInfo.pctTotalStr}%)</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);">LED padrão: <b>${formatarBRL(ledPadrao)}/m</b> · A margem aplica <b>somente no MDF</b> (nunca nos complementos).</div>
+        </div>
+
+        <div class="gestao-kpis">
+          <div class="kpi-card">
+            <div class="kpi-label">MDF Bruto (Promob)</div>
+            <div class="kpi-value" id="oc-kpi-bruto">${formatarBRL(resumo.totalMdfBruto)}</div>
+            <div class="kpi-sub">Soma base antes da margem</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">MDF com Margem</div>
+            <div class="kpi-value" id="oc-kpi-margem">${formatarBRL(resumo.totalMdfComMargem)}</div>
+            <div class="kpi-sub">Acréscimo: <span id="oc-kpi-acresc">${formatarBRL(resumo.totalMdfComMargem - resumo.totalMdfBruto)}</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Complementos</div>
+            <div class="kpi-value" id="oc-kpi-comp">${formatarBRL(resumo.totalAcessorios)}</div>
+            <div class="kpi-sub" id="oc-kpi-comp-sub">LED ${formatarBRL(resumo.totalLed)} · Vid. ${formatarBRL(resumo.totalVidro)} · Met. ${formatarBRL(resumo.totalMetalon)}</div>
+          </div>
+          <div class="kpi-card kpi-highlight">
+            <div class="kpi-label">Total Final p/ Cliente</div>
+            <div class="kpi-value" id="oc-kpi-final">${formatarBRL(resumo.totalGeral)}</div>
+            <div class="kpi-sub" id="oc-kpi-final-sub">${resumo.qtdManuais > 0 ? `${resumo.qtdManuais} manual(is) (diff ${resumo.totalManualDiff >= 0 ? "+" : ""}${formatarBRL(resumo.totalManualDiff)})` : "Sincronizado c/ Orçamento e Contrato"}</div>
+          </div>
+        </div>
+
+        ${resumo.qtdACotar > 0 ? `<div class="doc-alert warn" id="oc-acotar-alert">Há <b>${resumo.qtdACotar} ambiente(s)</b> marcado(s) como <b>A cotar</b> (aguardando vidro/metalon/extra).</div>` : ""}
+      </div>
+
+      <div class="doc-card">
+        <div class="doc-card-head" style="flex-wrap:wrap;gap:8px;">
+          <span>Planilha de Custos — Uso Interno <span class="pill-tag" style="margin-left:6px;text-transform:none;">${iconSvg("lock")} Não sai no PDF, Excel ou Contrato</span></span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-outline btn-xs" id="oc-btn-base">${iconSvg("search")}<span>Base de Preços</span></button>
+            <button type="button" class="btn-primary btn-xs" id="oc-btn-add">${iconSvg("plus")}<span>Novo Ambiente</span></button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="orc-custos-table">
+            <thead>
+              <tr>
+                <th>Ambiente</th>
+                <th class="num">MDF Promob</th>
+                <th>Margem</th>
+                <th class="num">LED (m)</th>
+                <th class="num">Vidro (líq.)</th>
+                <th class="num">Metalon</th>
+                <th class="num">Extras</th>
+                <th class="num">Final p/ Cliente</th>
+              </tr>
+            </thead>
+            <tbody id="oc-tbody">${buildRowsHtml()}</tbody>
+            <tfoot>
+              <tr>
+                <td>TOTAL (${orc.itens.length})</td>
+                <td class="num" id="oc-tot-bruto">${formatarBRL(resumo.totalMdfBruto)}</td>
+                <td></td>
+                <td class="num" id="oc-tot-led">${formatarBRL(resumo.totalLed)}</td>
+                <td class="num" id="oc-tot-vidro">${formatarBRL(resumo.totalVidro)}</td>
+                <td class="num" id="oc-tot-metalon">${formatarBRL(resumo.totalMetalon)}</td>
+                <td class="num" id="oc-tot-extras">${formatarBRL(resumo.totalExtras)}</td>
+                <td class="num" id="oc-tot-final">${formatarBRL(resumo.totalGeral)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    </div>`;
+
+  const syncCustosFooterAndKpis = () => {
+    const r = calcResumoInternoOrcamento();
+    const setT = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+    setT("oc-kpi-bruto", formatarBRL(r.totalMdfBruto));
+    setT("oc-kpi-margem", formatarBRL(r.totalMdfComMargem));
+    setT("oc-kpi-acresc", formatarBRL(r.totalMdfComMargem - r.totalMdfBruto));
+    setT("oc-kpi-comp", formatarBRL(r.totalAcessorios));
+    setT("oc-kpi-comp-sub", `LED ${formatarBRL(r.totalLed)} · Vid. ${formatarBRL(r.totalVidro)} · Met. ${formatarBRL(r.totalMetalon)}`);
+    setT("oc-kpi-final", formatarBRL(r.totalGeral));
+    setT("oc-kpi-final-sub", r.qtdManuais > 0
+      ? `${r.qtdManuais} manual(is) (diff ${r.totalManualDiff >= 0 ? "+" : ""}${formatarBRL(r.totalManualDiff)})`
+      : "Sincronizado c/ Orçamento e Contrato");
+    setT("oc-tot-bruto", formatarBRL(r.totalMdfBruto));
+    setT("oc-tot-led", formatarBRL(r.totalLed));
+    setT("oc-tot-vidro", formatarBRL(r.totalVidro));
+    setT("oc-tot-metalon", formatarBRL(r.totalMetalon));
+    setT("oc-tot-extras", formatarBRL(r.totalExtras));
+    setT("oc-tot-final", formatarBRL(r.totalGeral));
+    syncContratoTotalsFromOrcamento();
+    touchProjeto();
+  };
+
+  const syncRowDom = (i, updateFinalInput = true) => {
+    const it = orc.itens[i];
+    const tr = root.querySelector(`tr[data-cidx="${i}"]`);
+    if (!it || !tr) return;
+    const res = recalcularValorItem(it);
+    const hasBruto = res.mdfBruto !== null;
+    const subMdf = tr.querySelector('[data-sub="mdf"]');
+    if (subMdf) {
+      subMdf.textContent = hasBruto ? `c/ margem: ${formatarBRL(res.mdfComMargem)}` : "Promob bruto";
+      subMdf.className = `orc-cell-sub ${hasBruto ? "ok" : ""}`;
+    }
+    const subLed = tr.querySelector('[data-sub="led"]');
+    if (subLed) subLed.textContent = `= ${formatarBRL(res.ledTotal)}`;
+    const subVid = tr.querySelector('[data-sub="vidro"]');
+    if (subVid) subVid.textContent = `= ${formatarBRL(res.vidroTotal)}`;
+    const subMet = tr.querySelector('[data-sub="metalon"]');
+    if (subMet) subMet.textContent = res.metalonTotal > 0 ? `= ${formatarBRL(res.metalonTotal)}` : "—";
+    const subExt = tr.querySelector('[data-sub="extra"]');
+    const exLen = (it.acessorios?.extras || []).length;
+    if (subExt) subExt.textContent = exLen > 1 ? `${exLen} itens` : (res.extrasTotal > 0 ? `= ${formatarBRL(res.extrasTotal)}` : "—");
+    const finInp = tr.querySelector(".oc-final");
+    if (finInp) {
+      if (updateFinalInput) {
+        finInp.value = (it.valor === "" || it.valor === null || it.valor === undefined) ? "" : String(it.valor);
+      }
+      finInp.classList.toggle("manual", res.isManual);
+    }
+    tr.classList.toggle("row-manual", res.isManual);
+    const subFin = tr.querySelector('[data-sub="final"]');
+    if (subFin) {
+      subFin.textContent = res.isManual ? `Manual · Calc: ${formatarBRL(res.valorCalculado)}` : "Automático";
+      subFin.className = `orc-cell-sub ${res.isManual ? "manual" : ""}`;
+    }
+    syncCustosFooterAndKpis();
+  };
+
+  wireOrcModeAndHistButtons(root);
+  root.querySelector("#orc-btn-pdf")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "pdf"));
+  root.querySelector("#orc-btn-xlsx")?.addEventListener("click", () => executarGeracaoDocumento("orcamento", "xlsx"));
+  root.querySelector("#orc-btn-tabela")?.addEventListener("click", () => openTabelaPrecosModal());
+  root.querySelector("#oc-btn-base")?.addEventListener("click", () => openTabelaPrecosModal());
+  root.querySelector("#orc-btn-puxar-ap")?.addEventListener("click", () => {
+    const res = puxarAmbientesDaApresentacao(false);
+    touchProjeto();
+    renderOrcamento();
+    emit("toast", { msg: res.adicionados > 0 ? `${res.adicionados} ambiente(s) puxado(s)!` : "Todos os ambientes já estão na planilha.", type: res.totalUnicos ? "ok" : "warn" });
+  });
+  root.querySelector("#orc-btn-puxar")?.addEventListener("click", () => {
+    puxarAmbientesDasPranchas(false);
+    touchProjeto();
+    renderOrcamento();
+    emit("toast", { msg: "Ambientes das pranchas sincronizados.", type: "ok" });
+  });
+  root.querySelector("#orc-btn-ia")?.addEventListener("click", () => {
+    orcSubView = "cliente";
+    renderOrcamento();
+    document.getElementById("orc-btn-ia")?.click();
+  });
+  root.querySelector("#oc-btn-add")?.addEventListener("click", () => {
+    orc.itens.push({ id: uid("item"), ambiente: "Novo Ambiente", titulo: "Novo Ambiente", descricao: "", valor: "", valorMdfBruto: "", valorMarcenaria: "", quantidade: 1 });
+    touchProjeto();
+    renderOrcamento();
+    const lastInp = root.querySelector(`tr[data-cidx="${orc.itens.length - 1}"] .oc-tit`);
+    lastInp?.focus();
+    lastInp?.select();
+  });
+
+  // Margem padrão global
+  const onMargemPadraoChange = () => {
+    const et = Math.max(0, Math.min(6, parseInt(root.querySelector("#oc-mp-etapas")?.value || "0", 10) || 0));
+    const pc = Math.max(0, parseNumBR(root.querySelector("#oc-mp-pct")?.value));
+    orc.margemPadrao = { etapas: et, pct: pc };
+    const fi = calcFatorMargemInfo(et, pc);
+    const fEl = document.getElementById("oc-mp-factor");
+    if (fEl) fEl.textContent = `= ×${fi.fatorStr} (+${fi.pctTotalStr}%)`;
+    orc.itens.forEach((it, idx) => {
+      if (it.valorMdfBruto !== undefined && String(it.valorMdfBruto).trim() !== "") {
+        syncRowDom(idx, true);
+      }
+      const sel = root.querySelector(`.oc-margem-sel[data-idx="${idx}"]`);
+      if (sel) {
+        sel.options[0].textContent = `Padrão (${et}×${pc}%)`;
+        if (sel.options[2]) sel.options[2].textContent = `1× ${pc}%`;
+        if (sel.options[3]) sel.options[3].textContent = `2× ${pc}%`;
+        if (sel.options[4]) sel.options[4].textContent = `3× ${pc}%`;
+      }
+    });
+    syncCustosFooterAndKpis();
+  };
+  root.querySelector("#oc-mp-etapas")?.addEventListener("input", onMargemPadraoChange);
+  root.querySelector("#oc-mp-pct")?.addEventListener("input", onMargemPadraoChange);
+
+  // Inputs por linha
+  root.querySelectorAll(".oc-tit").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    orc.itens[i].titulo = el.value;
+    orc.itens[i].ambiente = el.value;
+    touchProjeto();
+  }));
+  root.querySelectorAll(".orc-acotar-btn").forEach(btn => btn.addEventListener("click", () => {
+    const i = Number(btn.dataset.idx);
+    orc.itens[i].aCotar = !orc.itens[i].aCotar;
+    touchProjeto();
+    renderOrcamento();
+  }));
+  root.querySelectorAll(".oc-del").forEach(btn => btn.addEventListener("click", () => {
+    const i = Number(btn.dataset.idx);
+    orc.itens.splice(i, 1);
+    syncContratoTotalsFromOrcamento();
+    touchProjeto();
+    renderOrcamento();
+  }));
+  root.querySelectorAll(".oc-mdf-bruto").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const it = orc.itens[i];
+    ensureAcessoriosObj(it);
+    it.valorMdfBruto = el.value === "" ? "" : parseFloat(el.value);
+    if (el.value === "") it.valorMarcenaria = "";
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-margem-sel").forEach(sel => sel.addEventListener("change", () => {
+    const i = Number(sel.dataset.idx);
+    const it = orc.itens[i];
+    if (sel.value === "padrao") {
+      delete it.margemEtapas;
+      delete it.margemPct;
+    } else {
+      it.margemEtapas = Number(sel.value);
+      it.margemPct = getMargemPadraoOrc().pct;
+    }
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-led-m").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const ac = ensureAcessoriosObj(orc.itens[i]);
+    ac.ledMetros = el.value === "" ? "" : parseFloat(el.value);
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-vidro").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const ac = ensureAcessoriosObj(orc.itens[i]);
+    ac.vidroLiquido = el.value === "" ? "" : parseFloat(el.value);
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-vmult").forEach(btn => btn.addEventListener("click", () => {
+    const i = Number(btn.dataset.idx);
+    const ac = ensureAcessoriosObj(orc.itens[i]);
+    ac.vidroMult = ac.vidroMult === 2 ? 1 : 2;
+    btn.textContent = ac.vidroMult === 2 ? "×2" : "×1";
+    btn.classList.toggle("active", ac.vidroMult === 2);
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-metalon").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const ac = ensureAcessoriosObj(orc.itens[i]);
+    ac.metalonValor = el.value === "" ? "" : parseFloat(el.value);
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-extra").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const ac = ensureAcessoriosObj(orc.itens[i]);
+    if (ac.extras.length > 1) return;
+    if (el.value === "") {
+      ac.extras = [];
+    } else if (ac.extras.length === 1) {
+      ac.extras[0].valor = parseFloat(el.value);
+    } else {
+      ac.extras = [{ id: uid("ext"), nome: "Extra", valor: parseFloat(el.value) }];
+    }
+    syncRowDom(i, true);
+  }));
+  root.querySelectorAll(".oc-ref").forEach(btn => btn.addEventListener("click", () => {
+    openTabelaPrecosModal({ itemIdx: Number(btn.dataset.idx), categoria: btn.dataset.cat || "todas" });
+  }));
+  root.querySelectorAll(".oc-final").forEach(el => el.addEventListener("input", () => {
+    const i = Number(el.dataset.idx);
+    const it = orc.itens[i];
+    if (el.value === "") {
+      delete it.valorManual;
+      syncRowDom(i, false);
+    } else {
+      const wasManual = it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "";
+      it.valorManual = parseFloat(el.value);
+      syncRowDom(i, false);
+      if (!wasManual) {
+        // Renderiza o botão ↺ ao entrar em modo Manual preservando foco no input
+        const caretVal = el.value;
+        renderOrcamento();
+        const nEl = document.querySelector(`tr[data-cidx="${i}"] .oc-final`);
+        if (nEl) { nEl.focus(); nEl.value = caretVal; }
+      }
+    }
+  }));
+  root.querySelectorAll(".oc-reset-manual").forEach(btn => btn.addEventListener("click", () => {
+    const i = Number(btn.dataset.idx);
+    const it = orc.itens[i];
+    delete it.valorManual;
+    recalcularValorItem(it);
+    syncContratoTotalsFromOrcamento();
+    touchProjeto();
+    renderOrcamento();
+    emit("toast", { msg: "Voltou para o valor calculado automático.", type: "ok" });
+  }));
+}
+
+function abrirModalSalvarRevisao() {
+  const orc = state.projeto.orcamento;
+  const proxNum = (orc.historico || []).reduce((mx, h) => Math.max(mx, Number(h.numero) || 0), 0) + 1;
+  const totalAtual = calcTotalItensOrcamento();
+  const old = document.getElementById("modal-orc-salvar-rev");
+  if (old) old.remove();
+
+  const bd = document.createElement("div");
+  bd.id = "modal-orc-salvar-rev";
+  bd.className = "modal-backdrop open";
+  bd.innerHTML = `
+    <div class="modal-box">
+      <div class="modal-title">Salvar Revisão do Orçamento</div>
+      <div class="modal-msg" style="margin-bottom:10px;">
+        Salva uma cópia completa de todos os <b>${orc.itens.length} ambiente(s)</b> (total <b>${formatarBRL(totalAtual)}</b>) para você comparar ou voltar atrás depois.
+      </div>
+      <label class="fld">
+        <span>Motivo / Observação da revisão</span>
+        <input type="text" id="rev-nota-inp" value="Revisão ${proxNum} — ${hojeDDMMYYYY()}" placeholder="Ex.: Cliente pediu tirar metalon da cristaleira">
+      </label>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button type="button" class="btn-outline btn-sm" id="rev-btn-cancel">Cancelar</button>
+        <button type="button" class="btn-primary btn-sm" id="rev-btn-save">Salvar Revisão ${proxNum}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(bd);
+  const inp = bd.querySelector("#rev-nota-inp");
+  inp?.focus();
+  inp?.select();
+
+  const close = () => bd.remove();
+  bd.addEventListener("click", (e) => { if (e.target === bd) close(); });
+  bd.querySelector("#rev-btn-cancel")?.addEventListener("click", close);
+  bd.querySelector("#rev-btn-save")?.addEventListener("click", () => {
+    const nota = String(inp?.value || "").trim() || `Revisão ${proxNum}`;
+    orc.historico = Array.isArray(orc.historico) ? orc.historico : [];
+    orc.historico.unshift({
+      id: uid("rev"),
+      numero: proxNum,
+      dataHora: agoraDataHoraBR(),
+      nota,
+      total: totalAtual,
+      margemPadrao: cloneJson(getMargemPadraoOrc()),
+      itens: cloneJson(orc.itens || [])
+    });
+    touchProjeto();
+    close();
+    renderOrcamento();
+    emit("toast", { msg: `Revisão ${proxNum} salva no histórico (${formatarBRL(totalAtual)}).`, type: "ok" });
+  });
+}
+
+function abrirModalHistoricoOrcamento() {
+  const orc = state.projeto.orcamento;
+  const old = document.getElementById("modal-orc-historico");
+  if (old) old.remove();
+  const expandedRev = new Set();
+
+  const bd = document.createElement("div");
+  bd.id = "modal-orc-historico";
+  bd.className = "modal-backdrop open";
+
+  const renderHist = () => {
+    const list = Array.isArray(orc.historico) ? orc.historico : [];
+    const cardsHtml = list.length
+      ? list.map((rev, idx) => {
+          const prev = list[idx + 1]; // anterior cronologicamente
+          const diff = prev ? round2(Number(rev.total || 0) - Number(prev.total || 0)) : null;
+          const diffBadge = diff === null
+            ? `<span class="pill-tag">Inicial</span>`
+            : (Math.abs(diff) < 0.01
+              ? `<span class="pill-tag">Igual</span>`
+              : `<span class="pill-tag ${diff > 0 ? "orc-rev-diff-up" : "orc-rev-diff-down"}">${diff > 0 ? "+" : ""}${formatarBRL(diff)}</span>`);
+          const isOpen = expandedRev.has(rev.id);
+          const itemsHtml = isOpen ? `
+            <table class="orc-rev-items-table">
+              <thead><tr><th>Ambiente</th><th class="num">MDF</th><th class="num">Compl.</th><th class="num">Final</th></tr></thead>
+              <tbody>
+                ${(rev.itens || []).map(it => {
+                  const ac = calcAcessoriosItem(it);
+                  const mdfShow = it.valorMdfBruto !== undefined && String(it.valorMdfBruto).trim() !== ""
+                    ? formatarBRL(parseNumBR(it.valorMdfBruto))
+                    : (it.valorMarcenaria !== undefined ? formatarBRL(parseNumBR(it.valorMarcenaria)) : "—");
+                  return `<tr><td>${escapeHtml(it.titulo || it.ambiente || "")}</td><td class="num">${mdfShow}</td><td class="num">${ac.totalAcessorios > 0 ? formatarBRL(ac.totalAcessorios) : "—"}</td><td class="num"><b>${formatarBRL(parseNumBR(it.valor))}</b></td></tr>`;
+                }).join("")}
+              </tbody>
+            </table>` : "";
+          return `
+            <div class="orc-rev-card">
+              <div class="orc-rev-head">
+                <div>
+                  <strong>Rev. ${escapeHtml(String(rev.numero || list.length - idx))}</strong>
+                  <span style="color:var(--text-muted);font-size:12px;margin-left:6px;">${escapeHtml(rev.dataHora || "")}</span>
+                  <div style="font-size:12.5px;color:var(--text);margin-top:2px;">${escapeHtml(rev.nota || "")}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${diffBadge}
+                  <strong style="font-size:15px;">${formatarBRL(rev.total)}</strong>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline btn-xs rev-toggle-btn" data-id="${escapeHtml(rev.id)}">${isOpen ? "Ocultar itens" : `Ver itens (${(rev.itens || []).length})`}</button>
+                <button type="button" class="btn-primary btn-xs rev-restore-btn" data-idx="${idx}">Restaurar esta versão</button>
+                <button type="button" class="btn-danger-outline btn-xs rev-del-btn" data-idx="${idx}" title="Excluir revisão">${iconSvg("trash")}</button>
+              </div>
+              ${itemsHtml}
+            </div>`;
+        }).join("")
+      : `<div class="empty-state">${iconSvg("history")}<span>Nenhuma revisão salva ainda. Clique em <b>Salvar Revisão</b> para guardar o orçamento atual antes de fazer alterações.</span></div>`;
+
+    bd.innerHTML = `
+      <div class="modal-box modal-xl">
+        <div class="modal-head-row">
+          <div>
+            <div class="hero-eyebrow" style="margin-bottom:2px;">HISTÓRICO DE REVISÕES</div>
+            <div class="modal-title">Versões Salvas (${list.length})</div>
+          </div>
+          <button type="button" class="btn-outline btn-sm" id="hist-close-btn">Fechar</button>
+        </div>
+        <div class="modal-msg" style="margin:6px 0 12px;">Ao restaurar uma versão antiga, salvamos automaticamente um backup do orçamento atual caso você queira voltar.</div>
+        <div class="orc-rev-list">${cardsHtml}</div>
+      </div>`;
+
+    bd.querySelector("#hist-close-btn")?.addEventListener("click", () => bd.remove());
+    bd.querySelectorAll(".rev-toggle-btn").forEach(b => b.addEventListener("click", () => {
+      const id = b.dataset.id;
+      if (expandedRev.has(id)) expandedRev.delete(id);
+      else expandedRev.add(id);
+      renderHist();
+    }));
+    bd.querySelectorAll(".rev-restore-btn").forEach(b => b.addEventListener("click", () => {
+      const rev = orc.historico[Number(b.dataset.idx)];
+      if (!rev) return;
+      openConfirmModal({
+        title: `Restaurar Rev. ${rev.numero}?`,
+        msg: `O orçamento atual (${formatarBRL(calcTotalItensOrcamento())}) será salvo como backup automático e substituído pela Rev. ${rev.numero} (${formatarBRL(rev.total)}).`,
+        okLabel: "Restaurar",
+        onOk: () => {
+          const curTotal = calcTotalItensOrcamento();
+          if (Math.abs(curTotal - Number(rev.total || 0)) > 0.01) {
+            const nextNum = (orc.historico || []).reduce((mx, h) => Math.max(mx, Number(h.numero) || 0), 0) + 1;
+            orc.historico.unshift({
+              id: uid("rev"),
+              numero: nextNum,
+              dataHora: agoraDataHoraBR(),
+              nota: `Backup automático antes de restaurar Rev. ${rev.numero}`,
+              total: curTotal,
+              margemPadrao: cloneJson(getMargemPadraoOrc()),
+              itens: cloneJson(orc.itens || [])
+            });
+          }
+          orc.itens = cloneJson(rev.itens || []);
+          if (rev.margemPadrao) orc.margemPadrao = cloneJson(rev.margemPadrao);
+          syncContratoTotalsFromOrcamento();
+          touchProjeto();
+          bd.remove();
+          renderOrcamento();
+          emit("toast", { msg: `Rev. ${rev.numero} restaurada com sucesso!`, type: "ok" });
+        }
+      });
+    }));
+    bd.querySelectorAll(".rev-del-btn").forEach(b => b.addEventListener("click", () => {
+      const idx = Number(b.dataset.idx);
+      orc.historico.splice(idx, 1);
+      touchProjeto();
+      renderHist();
+      const cnt = document.getElementById("orc-hist-count");
+      if (cnt) cnt.textContent = String(orc.historico.length);
+    }));
+  };
+
+  bd.addEventListener("click", (e) => { if (e.target === bd) bd.remove(); });
+  document.body.appendChild(bd);
+  renderHist();
 }
 
 function updateOrcPreview() {
