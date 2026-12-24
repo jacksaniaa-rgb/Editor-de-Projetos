@@ -568,6 +568,136 @@ def _importar_docx(raw_bytes: bytes) -> dict[str, Any]:
     }
 
 
+_SUBITEM_COLON_PREFIXES = (
+    "armario",
+    "armarios",
+    "armário",
+    "armários",
+    "àrmario",
+    "àrmarios",
+    "àrmário",
+    "àrmários",
+    "home",
+    "painel",
+    "páinel",
+    "bancada",
+    "ilha",
+    "torre",
+    "nicho",
+    "prateleira",
+    "prateleiras",
+    "gaveta",
+    "gavetas",
+    "porta",
+    "portas",
+    "tamponamento",
+    "obs",
+)
+
+
+def _extrair_itens_texto_com_valor(text: str) -> list[dict[str, Any]]:
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    found: list[dict[str, Any]] = []
+    buf: list[str] = []
+    started = False
+    for ln in lines:
+        low = ln.lower()
+        if _is_header_row([ln]) or ("ambientes" in low and "total" in low):
+            started = True
+            buf = []
+            continue
+        if _is_stop_row(ln):
+            if started and found:
+                break
+            buf = []
+            continue
+        if _is_metadata_or_noise_line(ln) and "r$" not in low:
+            continue
+        m = _RE_BRL_LOOSE.search(ln)
+        if m:
+            val = _parse_valor_br(m.group(1))
+            is_zero = val is None and _is_blank_or_zero_price(m.group(0))
+            left = _norm_ws(ln[: m.start()].strip(" -–:;|"))
+            if val is not None or is_zero:
+                full_desc = _norm_ws(" ".join(buf + ([left] if left else [])))
+                buf = []
+                if full_desc and len(full_desc) >= 3 and not _is_stop_row(full_desc) and not _is_metadata_or_noise_line(full_desc):
+                    started = True
+                    titulo, descricao = _split_ambiente_descricao(full_desc, len(found) + 1)
+                    found.append(_make_item(titulo, descricao, float(val) if val is not None else 0.0, 1))
+                    continue
+        if started and len(ln) >= 3:
+            buf.append(ln)
+    return _dedup_and_clean_itens(found, allow_zero=True)
+
+
+def _extrair_itens_texto_sem_valor(text: str, use_mdf_marker: bool = False) -> list[dict[str, Any]]:
+    lines = [_norm_ws(ln) for ln in str(text or "").splitlines() if _norm_ws(ln)]
+    found: list[dict[str, Any]] = []
+    cur_tit = ""
+    cur_buf: list[str] = []
+    in_obs_block = False
+
+    def _flush_blk():
+        nonlocal cur_tit, cur_buf
+        if cur_tit:
+            desc_j = _norm_ws(" ".join(cur_buf))
+            if not _is_metadata_or_noise_line(cur_tit) and (len(desc_j) >= 3 or len(cur_tit) >= 4):
+                found.append(_make_item(cur_tit, desc_j, 0.0, 1))
+        cur_tit = ""
+        cur_buf = []
+
+    re_mdf = re.compile(r"^(?:\d{1,2}\s*[\-.)]\s*)?([^:]{2,65}?)\s+100%\s*MDF\s*:\s*(.*)$", flags=re.I)
+    re_gen = re.compile(r"^(?:\d{1,2}\s*[\-.)]\s*)?([^:]{2,55}?)\s*:\s*(.*)$", flags=re.I)
+
+    for ln in lines:
+        low = ln.lower()
+        if low == "obs:" or low.startswith("obs:") or _is_stop_row(ln):
+            _flush_blk()
+            if "obs" in low:
+                in_obs_block = True
+            if in_obs_block or found:
+                break
+            continue
+        if _is_header_row([ln]) or ("ambientes" in low and "total" in low):
+            continue
+        if _is_metadata_or_noise_line(ln) or _is_blank_or_zero_price(ln):
+            continue
+        if use_mdf_marker:
+            m_head = re_mdf.match(ln)
+            if m_head:
+                tit_cand = _norm_ws(m_head.group(1)).strip(" -–:,;")
+                rest = _norm_ws(m_head.group(2))
+                if tit_cand and not _is_metadata_or_noise_line(tit_cand) and not re.fullmatch(r"[\d\s.,/]+", tit_cand):
+                    _flush_blk()
+                    cur_tit = tit_cand
+                    if rest and not _is_blank_or_zero_price(rest):
+                        cur_buf.append(rest)
+                    continue
+        else:
+            m_head = re_gen.match(ln)
+            if m_head:
+                tit_cand = _norm_ws(re.sub(r"\b100%\s*MDF\b", "", m_head.group(1), flags=re.I)).strip(" -–:,;")
+                tit_low = tit_cand.lower()
+                rest = _norm_ws(m_head.group(2))
+                is_sub = any(tit_low == p or tit_low.startswith(p + " ") for p in _SUBITEM_COLON_PREFIXES)
+                if (
+                    tit_cand
+                    and not is_sub
+                    and not _is_metadata_or_noise_line(tit_cand)
+                    and not re.fullmatch(r"[\d\s.,/]+", tit_cand)
+                ):
+                    _flush_blk()
+                    cur_tit = tit_cand
+                    if rest and not _is_blank_or_zero_price(rest):
+                        cur_buf.append(rest)
+                    continue
+        if cur_tit:
+            cur_buf.append(ln)
+    _flush_blk()
+    return _dedup_and_clean_itens(found, allow_zero=True)
+
+
 def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
     doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
     avisos: list[str] = []
@@ -577,152 +707,104 @@ def _importar_pdf(raw_bytes: bytes) -> dict[str, Any]:
     full_text_parts = [page.get_text("text") or "" for page in doc]
     full_text = "\n".join(full_text_parts)
     cliente, data_str, validade = _extrair_metadados(full_text)
+    doc_uses_mdf_marker = bool(re.search(r"100%\s*MDF\s*:", full_text, flags=re.I))
 
-    # 1) Tenta extração estruturada via find_tables()
-    try:
-        for page in doc:
+    # 1) Extração resiliente página por página (find_tables + fallback textual se a página perder ambientes)
+    stop_doc = False
+    for page, page_text in zip(doc, full_text_parts):
+        if stop_doc:
+            break
+        page_itens: list[dict[str, Any]] = []
+        stop_this_page = False
+        try:
             tabs = page.find_tables()
-            if not tabs or not tabs.tables:
-                continue
-            for tab in tabs.tables:
-                rows = tab.extract() or []
-                if not rows:
-                    continue
-                first_txt = " ".join(_norm_ws(str(c or "")) for c in rows[0]).lower()
-                if any(k in first_txt for k in ("parc.", "vencimento", "cheque", "pix")):
-                    continue
-                stop_this_table = False
-                for r in rows:
-                    cells = [_norm_ws(str(c or "")) for c in r if c is not None and _norm_ws(str(c))]
-                    if not cells:
+            if tabs and tabs.tables:
+                for tab in tabs.tables:
+                    rows = tab.extract() or []
+                    if not rows:
                         continue
-                    if _is_header_row(cells):
+                    first_txt = " ".join(_norm_ws(str(c or "")) for c in rows[0]).lower()
+                    if any(k in first_txt for k in ("parc.", "vencimento", "cheque", "pix")):
                         continue
-                    joined_low = " ".join(cells).lower()
-                    if _is_stop_row(joined_low) or _is_stop_row(cells[0]):
-                        stop_this_table = True
+                    for r in rows:
+                        cells = [_norm_ws(str(c or "")) for c in r if c is not None and _norm_ws(str(c))]
+                        if not cells:
+                            continue
+                        if _is_header_row(cells):
+                            continue
+                        joined_low = " ".join(cells).lower()
+                        if _is_stop_row(joined_low) or _is_stop_row(cells[0]):
+                            stop_this_page = True
+                            break
+                        if any(k in joined_low for k in ("cliente:", "cnpj", "cpf")) and "r$" not in joined_low:
+                            continue
+                        val_found = _parse_valor_br(cells[-1]) if len(cells) >= 2 else None
+                        if val_found is None:
+                            tail_is_blank = len(cells) >= 2 and _is_blank_or_zero_price(cells[-1])
+                            left_c = cells[:-1] if tail_is_blank else cells
+                            if len(left_c) >= 2 and re.fullmatch(r"\d{1,3}", left_c[0]):
+                                left_c = left_c[1:]
+                            desc_z = " ".join(c for c in left_c if not _is_blank_or_zero_price(c)).strip()
+                            if not desc_z or _is_metadata_or_noise_line(desc_z) or _is_stop_row(desc_z):
+                                continue
+                            has_mdf = bool(re.search(r"100%\s*MDF\s*:", desc_z, flags=re.I))
+                            looks_new_item = tail_is_blank or has_mdf or (not doc_uses_mdf_marker and ":" in desc_z)
+                            if not looks_new_item and page_itens:
+                                # Linha de continuação quebrada pelo find_tables (ex.: final de Espaço Itália)
+                                prev_desc = page_itens[-1].get("descricao") or ""
+                                page_itens[-1]["descricao"] = _norm_ws(f"{prev_desc} {desc_z}")
+                                continue
+                            if len(desc_z) >= 6 and looks_new_item:
+                                titulo, descricao = _split_ambiente_descricao(desc_z, len(itens) + len(page_itens) + 1)
+                                page_itens.append(_make_item(titulo, descricao, 0.0, 1))
+                            continue
+                        left_cells = cells[:-1]
+                        qty = 1
+                        desc_parts = []
+                        for ci, txt in enumerate(left_cells):
+                            if ci == 0 and re.fullmatch(r"\d{1,3}", txt):
+                                continue
+                            if ci <= 1 and re.fullmatch(r"\d{1,2}", txt) and len(left_cells) >= 3:
+                                qty = int(txt)
+                                continue
+                            desc_parts.append(txt)
+                        desc_full = " ".join(desc_parts).strip()
+                        if len(desc_full) < 3:
+                            continue
+                        titulo, descricao = _split_ambiente_descricao(desc_full, len(itens) + len(page_itens) + 1)
+                        page_itens.append(_make_item(titulo, descricao, val_found, qty))
+                    if stop_this_page and (itens or page_itens):
                         break
-                    if any(k in joined_low for k in ("cliente:", "cnpj", "cpf")) and "r$" not in joined_low:
-                        continue
-                    val_found = _parse_valor_br(cells[-1]) if len(cells) >= 2 else None
-                    if val_found is None:
-                        tail_is_blank = len(cells) >= 2 and _is_blank_or_zero_price(cells[-1])
-                        left_c = cells[:-1] if tail_is_blank else cells
-                        # Remove eventual número de item inicial
-                        if len(left_c) >= 2 and re.fullmatch(r"\d{1,3}", left_c[0]):
-                            left_c = left_c[1:]
-                        desc_z = " ".join(c for c in left_c if not _is_blank_or_zero_price(c)).strip()
-                        if (
-                            desc_z
-                            and len(desc_z) >= 6
-                            and not _is_metadata_or_noise_line(desc_z)
-                            and not _is_stop_row(desc_z)
-                            and (tail_is_blank or "100% mdf" in desc_z.lower() or ":" in desc_z)
-                        ):
-                            titulo, descricao = _split_ambiente_descricao(desc_z, len(itens) + 1)
-                            itens.append(_make_item(titulo, descricao, 0.0, 1))
-                        continue
-                    left_cells = cells[:-1]
-                    qty = 1
-                    desc_parts = []
-                    for ci, txt in enumerate(left_cells):
-                        if ci == 0 and re.fullmatch(r"\d{1,3}", txt):
-                            continue
-                        if ci <= 1 and re.fullmatch(r"\d{1,2}", txt) and len(left_cells) >= 3:
-                            qty = int(txt)
-                            continue
-                        desc_parts.append(txt)
-                    desc_full = " ".join(desc_parts).strip()
-                    if len(desc_full) < 3:
-                        continue
-                    titulo, descricao = _split_ambiente_descricao(desc_full, len(itens) + 1)
-                    itens.append(_make_item(titulo, descricao, val_found, qty))
-                if stop_this_table and itens:
-                    break
-    except Exception:
-        pass
+        except Exception:
+            pass
+
+        page_itens = _dedup_and_clean_itens(page_itens, allow_zero=True)
+
+        # Se find_tables() retornou 0 ou perdeu ambientes "100% MDF:" nesta página, faz fallback textual por página
+        mdf_count = len(re.findall(r"100%\s*MDF\s*:", page_text, flags=re.I))
+        has_priced = any(float(it.get("valor") or 0) > 0 for it in page_itens)
+        if not page_itens or (doc_uses_mdf_marker and mdf_count > len(page_itens) and not has_priced):
+            alt_itens: list[dict[str, Any]] = []
+            if re.search(r"R\$\s*\d", page_text, flags=re.I):
+                alt_itens = _extrair_itens_texto_com_valor(page_text)
+            if not alt_itens and len(page_text.strip()) >= 25:
+                alt_itens = _extrair_itens_texto_sem_valor(page_text, use_mdf_marker=doc_uses_mdf_marker)
+            if len(alt_itens) > len(page_itens):
+                page_itens = alt_itens
+
+        itens.extend(page_itens)
+        if stop_this_page and itens:
+            stop_doc = True
 
     itens = _dedup_and_clean_itens(itens, allow_zero=True)
 
-    # 2) Fallback: extração por linhas de texto com R$ ... à direita (inclui R$ 0,00)
+    # 2) Fallback global: extração por linhas de texto com R$ ... à direita (inclui R$ 0,00)
     if not itens:
-        lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
-        buf: list[str] = []
-        started = False
-        for ln in lines:
-            low = ln.lower()
-            if _is_header_row([ln]) or ("ambientes" in low and "total" in low):
-                started = True
-                buf = []
-                continue
-            if _is_stop_row(ln):
-                if started and itens:
-                    break
-                buf = []
-                continue
-            if _is_metadata_or_noise_line(ln) and "r$" not in low:
-                continue
-            m = _RE_BRL_LOOSE.search(ln)
-            if m:
-                val = _parse_valor_br(m.group(1))
-                is_zero = val is None and _is_blank_or_zero_price(m.group(0))
-                left = _norm_ws(ln[: m.start()].strip(" -–:;|"))
-                if val is not None or is_zero:
-                    full_desc = _norm_ws(" ".join(buf + ([left] if left else [])))
-                    buf = []
-                    if full_desc and len(full_desc) >= 3 and not _is_stop_row(full_desc) and not _is_metadata_or_noise_line(full_desc):
-                        started = True
-                        titulo, descricao = _split_ambiente_descricao(full_desc, len(itens) + 1)
-                        itens.append(_make_item(titulo, descricao, float(val) if val is not None else 0.0, 1))
-                        continue
-            # Acumula linha de descrição até o próximo valor
-            if started and len(ln) >= 3:
-                buf.append(ln)
-        itens = _dedup_and_clean_itens(itens, allow_zero=True)
+        itens = _extrair_itens_texto_com_valor(full_text)
 
-    # 3) Fallback textual sem valores (memorial descritivo / rascunho em PDF com texto selecionável)
+    # 3) Fallback global textual sem valores (memorial descritivo / rascunho em PDF com texto selecionável)
     if not itens and len(full_text.strip()) >= 25:
-        lines = [_norm_ws(ln) for ln in full_text.splitlines() if _norm_ws(ln)]
-        cur_tit = ""
-        cur_buf: list[str] = []
-        in_obs_block = False
-
-        def _flush_blk():
-            nonlocal cur_tit, cur_buf
-            if cur_tit:
-                desc_j = _norm_ws(" ".join(cur_buf))
-                if not _is_metadata_or_noise_line(cur_tit) and (len(desc_j) >= 3 or len(cur_tit) >= 4):
-                    itens.append(_make_item(cur_tit, desc_j, 0.0, 1))
-            cur_tit = ""
-            cur_buf = []
-
-        for ln in lines:
-            low = ln.lower()
-            if low == "obs:" or low.startswith("obs:") or _is_stop_row(ln):
-                _flush_blk()
-                if "obs" in low:
-                    in_obs_block = True
-                if in_obs_block or itens:
-                    break
-                continue
-            if _is_header_row([ln]) or ("ambientes" in low and "total" in low):
-                continue
-            if _is_metadata_or_noise_line(ln) or _is_blank_or_zero_price(ln):
-                continue
-            m_head = re.match(r"^(?:\d{1,2}\s*[\-.)]\s*)?([^:]{2,55}?)(?:\s+100%\s*MDF)?\s*:\s*(.*)$", ln, flags=re.I)
-            if m_head:
-                tit_cand = _norm_ws(re.sub(r"\b100%\s*MDF\b", "", m_head.group(1), flags=re.I)).strip(" -–:,;")
-                rest = _norm_ws(m_head.group(2))
-                if tit_cand and not _is_metadata_or_noise_line(tit_cand) and not re.fullmatch(r"[\d\s.,/]+", tit_cand):
-                    _flush_blk()
-                    cur_tit = tit_cand
-                    if rest and not _is_blank_or_zero_price(rest):
-                        cur_buf.append(rest)
-                    continue
-            if cur_tit:
-                cur_buf.append(ln)
-        _flush_blk()
-        itens = _dedup_and_clean_itens(itens, allow_zero=True)
+        itens = _extrair_itens_texto_sem_valor(full_text, use_mdf_marker=doc_uses_mdf_marker)
 
     # Observações "Obs:" no final do PDF
     in_obs = False
