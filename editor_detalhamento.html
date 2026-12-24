@@ -646,6 +646,29 @@
   </div>
 </div>
 
+<!-- Modal de Prévia Real do PDF (antes de salvar/baixar) -->
+<div class="modal-backdrop" id="modal-pdf-preview">
+  <div class="modal-box pdf-preview-modal">
+    <div class="pdf-preview-bar">
+      <div class="pdf-preview-meta">
+        <span class="pdf-preview-title" id="pdfpv-title">Prévia do PDF</span>
+        <span class="pdf-preview-filename" id="pdfpv-filename"></span>
+      </div>
+      <div class="pdf-preview-actions">
+        <button type="button" class="btn-outline btn-sm" id="btn-pdfpv-print">Imprimir</button>
+        <button type="button" class="btn-outline btn-sm" id="btn-pdfpv-newtab">Nova aba</button>
+        <button type="button" class="btn-primary btn-sm" id="btn-pdfpv-download">Baixar PDF</button>
+        <button type="button" class="btn-outline btn-sm" id="btn-pdfpv-close">Fechar</button>
+      </div>
+    </div>
+    <div class="pdf-preview-local-bar" id="pdfpv-local-bar" style="display:none;"></div>
+    <div class="pdf-preview-body">
+      <iframe id="pdfpv-iframe" title="Prévia real do PDF"></iframe>
+    </div>
+    <div class="pdf-preview-mobile-hint">No celular, se o PDF não aparecer acima, toque em <b>Nova aba</b> ou <b>Baixar PDF</b>.</div>
+  </div>
+</div>
+
 <!-- Tela de Login / Cadastro (Modo Nuvem Vercel + Supabase) -->
 <div class="cloud-auth-screen" id="cloud-auth-screen" style="display:none;">
   <div class="cloud-auth-card">

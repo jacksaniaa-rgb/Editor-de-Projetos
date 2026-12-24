@@ -22,6 +22,7 @@ import {
   gerarOrcamentoAPI,
   gerarOrcamentoIaAPI,
   importarOrcamentoArquivoAPI,
+  openPdfPreviewModal,
   proximoPedidoAPI,
   salvarConfigAPI,
   salvarProjetoSilencioso,
@@ -3447,12 +3448,12 @@ function updateOrcPreview() {
     return `
       <tr>
         <td><b>${escapeHtml(prefix)}</b> ${escapeHtml(body)}</td>
-        <td class="paper-num" style="width:125px;">${formatarBRL(parseNumBR(it.valor))}</td>
+        <td class="paper-num" style="width:112px;">${formatarBRL(parseNumBR(it.valor))}</td>
       </tr>`;
   }).join("");
   const obsHtml = (orc.obsItens || [])
     .filter(o => o.ativo !== false && String(o.texto || "").trim())
-    .map(o => `<div> - ${escapeHtml(o.texto)}</div>`).join("");
+    .map(o => `<div>- ${escapeHtml(o.texto)}</div>`).join("");
 
   const fp = orc.formasPagamento;
   let fpHtml = "";
@@ -3469,10 +3470,10 @@ function updateOrcPreview() {
               return `
                 <tr>
                   <td class="paper-fp-lbl">${escapeHtml(c.label)}</td>
-                  <td class="paper-num paper-bold" style="width:125px;">${formatarBRL(c.valorExibido)}</td>
+                  <td class="paper-num paper-bold" style="width:112px;">${formatarBRL(c.valorExibido)}</td>
                 </tr>`;
             }).join("")}
-            ${notaTxt ? `<tr><td colspan="2" class="paper-fp-banner">${escapeHtml(notaTxt)}</td></tr>` : ""}
+            ${notaTxt ? `<tr><td colspan="2" class="paper-fp-banner paper-fp-note">${escapeHtml(notaTxt)}</td></tr>` : ""}
           </tbody>
         </table>`;
     }
@@ -3497,31 +3498,32 @@ function updateOrcPreview() {
 
   el.innerHTML = `
     ${getBannerPreviewHtml(false)}
-    <table class="paper-table">
+    <table class="paper-table paper-table-attached">
       <tr>
-        <td class="paper-center paper-bold paper-italic" style="width:140px;">${escapeHtml(normalizarDataInput(orc.data))}</td>
+        <td class="paper-center paper-bold paper-italic" style="width:130px;">${escapeHtml(normalizarDataInput(orc.data))}</td>
         <td class="paper-bold paper-italic">CLIENTE: ${escapeHtml(orc.cliente || "")}</td>
       </tr>
     </table>
-    <table class="paper-table">
+    <table class="paper-table paper-table-attached">
       <thead>
         <tr>
-          <th>Ambientes</th>
-          <th style="width:125px;">TOTAL</th>
+          <th class="paper-tint">Ambientes</th>
+          <th class="paper-tint" style="width:112px;">TOTAL</th>
         </tr>
       </thead>
       <tbody>
         ${rowsHtml || `<tr><td colspan="2" class="paper-center">Sem itens lançados</td></tr>`}
-        <tr>
-          <td class="paper-bold">TOTAL</td>
+        <tr class="paper-tint">
+          <td class="paper-bold paper-num">TOTAL</td>
           <td class="paper-num paper-bold">${formatarBRL(total)}</td>
         </tr>
       </tbody>
     </table>
     ${fpHtml}
-    <div class="paper-bold paper-italic" style="margin-top:8px;">Obs: Orçamento válido por ${escapeHtml(String(orc.validadeDias || 7))} dias.</div>
-    <div class="paper-bold" style="margin-top:4px;">Obs:</div>
-    <div style="font-size:10px;line-height:1.35;">${obsHtml}</div>`;
+    <div class="paper-obs-box">
+      <div class="paper-bold paper-italic">Obs: Orçamento válido por ${escapeHtml(String(orc.validadeDias || 7))} dias.</div>
+      ${obsHtml ? `<div class="paper-bold" style="margin-top:4px;">Obs:</div><div>${obsHtml}</div>` : ""}
+    </div>`;
 }
 
 // =============================================================================
@@ -4246,6 +4248,10 @@ async function executarGeracaoDocumento(tipo, formato) {
     emit("toast", { msg: "Disponível apenas com o servidor ativo.", type: "warn" });
     return;
   }
+  const isPdf = formato === "pdf" || formato === "custos_pdf";
+  const previewTitle = formato === "custos_pdf"
+    ? "Prévia — Planilha de Custos (Interno)"
+    : (tipo === "orcamento" ? "Prévia — Orçamento" : "Prévia — Contrato");
   try {
     syncDatasAutomaticasDoc();
     if (tipo === "orcamento" && formato !== "custos_pdf") {
@@ -4254,11 +4260,22 @@ async function executarGeracaoDocumento(tipo, formato) {
         touchProjeto();
       }
     }
+    if (isPdf) {
+      emit("toast", { msg: "Gerando prévia do PDF...", type: "ok" });
+    }
     const res = tipo === "orcamento"
       ? await gerarOrcamentoAPI(state.projeto, formato)
       : await gerarContratoAPI(state.projeto, formato);
     if (!res.ok) {
       emit("toast", { msg: res.error || "Falha ao gerar arquivo.", type: "err" });
+      return;
+    }
+    if (res.cloudPreview) {
+      await openPdfPreviewModal({
+        blob: res.blob,
+        filename: res.filename,
+        title: previewTitle
+      });
       return;
     }
     if (res.cloudDownload) {
@@ -4267,6 +4284,16 @@ async function executarGeracaoDocumento(tipo, formato) {
     }
     const arqs = res.arquivos || [];
     const first = arqs[0];
+    if (isPdf && first?.localPath) {
+      const dl = `/api/download-arquivo?path=${encodeURIComponent(first.localPath)}`;
+      await openPdfPreviewModal({
+        url: dl,
+        filename: first.filename || "documento.pdf",
+        title: previewTitle,
+        localInfo: first
+      });
+      return;
+    }
     if (first?.localPath) {
       const dl = `/api/download-arquivo?path=${encodeURIComponent(first.localPath)}`;
       const a = document.createElement("a");

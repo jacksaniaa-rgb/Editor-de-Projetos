@@ -536,6 +536,157 @@ export function salvarProjetoSilencioso() {
   }, delay);
 }
 
+// =============================================================================
+// Modal de Prévia Real do PDF (antes de salvar / baixar)
+// =============================================================================
+
+let _pdfPreviewState = {
+  blob: null,
+  blobUrl: "",
+  filename: "documento.pdf",
+  openedNewTab: false,
+  bound: false,
+  recentTabUrls: []
+};
+
+function _cleanupPdfUrlLater(url, keepForTab) {
+  if (!url) return;
+  if (keepForTab) {
+    _pdfPreviewState.recentTabUrls.push(url);
+    while (_pdfPreviewState.recentTabUrls.length > 3) {
+      const old = _pdfPreviewState.recentTabUrls.shift();
+      try { URL.revokeObjectURL(old); } catch { /* ignore */ }
+    }
+    return;
+  }
+  try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+}
+
+export function closePdfPreviewModal() {
+  const backdrop = document.getElementById("modal-pdf-preview");
+  const iframe = document.getElementById("pdfpv-iframe");
+  if (backdrop) backdrop.classList.remove("open");
+  if (iframe) iframe.src = "about:blank";
+  if (_pdfPreviewState.blobUrl) {
+    _cleanupPdfUrlLater(_pdfPreviewState.blobUrl, _pdfPreviewState.openedNewTab);
+    _pdfPreviewState.blobUrl = "";
+  }
+  _pdfPreviewState.blob = null;
+  _pdfPreviewState.openedNewTab = false;
+}
+
+function _ensurePdfPreviewBindings() {
+  if (_pdfPreviewState.bound) return;
+  _pdfPreviewState.bound = true;
+
+  const backdrop = document.getElementById("modal-pdf-preview");
+  const iframe = document.getElementById("pdfpv-iframe");
+
+  document.getElementById("btn-pdfpv-close")?.addEventListener("click", closePdfPreviewModal);
+  backdrop?.addEventListener("click", (e) => {
+    if (e.target === backdrop) closePdfPreviewModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && backdrop?.classList.contains("open")) {
+      closePdfPreviewModal();
+    }
+  });
+  document.getElementById("btn-pdfpv-download")?.addEventListener("click", () => {
+    if (!_pdfPreviewState.blob) return;
+    triggerBlobDownload(_pdfPreviewState.blob, _pdfPreviewState.filename || "documento.pdf");
+    emit("toast", { msg: `${_pdfPreviewState.filename || "PDF"} baixado.`, type: "ok" });
+  });
+  document.getElementById("btn-pdfpv-newtab")?.addEventListener("click", () => {
+    if (!_pdfPreviewState.blobUrl) return;
+    _pdfPreviewState.openedNewTab = true;
+    window.open(_pdfPreviewState.blobUrl, "_blank");
+  });
+  document.getElementById("btn-pdfpv-print")?.addEventListener("click", () => {
+    if (!_pdfPreviewState.blobUrl) return;
+    try {
+      const cw = iframe?.contentWindow;
+      if (cw) {
+        cw.focus();
+        cw.print();
+        return;
+      }
+    } catch { /* fallback */ }
+    _pdfPreviewState.openedNewTab = true;
+    window.open(_pdfPreviewState.blobUrl, "_blank");
+  });
+  window.addEventListener("beforeunload", () => {
+    if (_pdfPreviewState.blobUrl) {
+      try { URL.revokeObjectURL(_pdfPreviewState.blobUrl); } catch { /* ignore */ }
+    }
+    _pdfPreviewState.recentTabUrls.forEach(u => {
+      try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+    });
+  });
+}
+
+export async function openPdfPreviewModal({ blob = null, url = "", filename = "documento.pdf", title = "Prévia do PDF", localInfo = null } = {}) {
+  _ensurePdfPreviewBindings();
+  const backdrop = document.getElementById("modal-pdf-preview");
+  const titleEl = document.getElementById("pdfpv-title");
+  const fnEl = document.getElementById("pdfpv-filename");
+  const iframe = document.getElementById("pdfpv-iframe");
+  const localBar = document.getElementById("pdfpv-local-bar");
+  if (!backdrop || !iframe) return;
+
+  let pdfBlob = null;
+  if (blob) {
+    pdfBlob = blob.type === "application/pdf" ? blob : new Blob([blob], { type: "application/pdf" });
+  } else if (url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error("Não foi possível carregar a prévia do PDF.");
+    const raw = await resp.blob();
+    pdfBlob = raw.type === "application/pdf" ? raw : new Blob([raw], { type: "application/pdf" });
+  }
+  if (!pdfBlob) return;
+
+  if (_pdfPreviewState.blobUrl) {
+    _cleanupPdfUrlLater(_pdfPreviewState.blobUrl, _pdfPreviewState.openedNewTab);
+  }
+  const blobUrl = URL.createObjectURL(pdfBlob);
+  _pdfPreviewState.blob = pdfBlob;
+  _pdfPreviewState.blobUrl = blobUrl;
+  _pdfPreviewState.filename = filename || "documento.pdf";
+  _pdfPreviewState.openedNewTab = false;
+
+  if (titleEl) titleEl.textContent = title || "Prévia do PDF";
+  if (fnEl) fnEl.textContent = _pdfPreviewState.filename;
+
+  if (localBar) {
+    if (localInfo && (localInfo.localPath || localInfo.drivePath)) {
+      localBar.innerHTML = "";
+      const txtSpan = document.createElement("span");
+      const msgParts = [];
+      if (localInfo.localPath) msgParts.push(`Salvo em: ${localInfo.localPath}`);
+      if (localInfo.driveOk && localInfo.drivePath) msgParts.push(`Drive: ${localInfo.drivePath}`);
+      txtSpan.textContent = msgParts.join(" · ");
+      localBar.appendChild(txtSpan);
+      if (localInfo.localPath) {
+        const btnDir = document.createElement("button");
+        btnDir.type = "button";
+        btnDir.className = "btn-outline btn-xs";
+        btnDir.textContent = "Abrir pasta";
+        btnDir.onclick = () => {
+          const dir = localInfo.localPath.replace(/[\\/][^\\/]+$/, "");
+          abrirCaminhoNoSistema(dir);
+        };
+        localBar.appendChild(btnDir);
+      }
+      localBar.style.display = "flex";
+    } else {
+      localBar.style.display = "none";
+      localBar.innerHTML = "";
+    }
+  }
+
+  iframe.src = `${blobUrl}#toolbar=1&navpanes=0&view=FitH`;
+  backdrop.classList.add("open");
+}
+
 export async function exportarPdfComProgresso(buildOfflinePrintCb) {
   const selecionadas = (state.projeto.pranchas || []).filter(p => p.selecionada !== false);
   if (!selecionadas.length) {
@@ -561,9 +712,8 @@ export async function exportarPdfComProgresso(buildOfflinePrintCb) {
       }
       const blob = await resp.blob();
       const filename = extractFilenameFromHeader(resp, `${state.projeto.cliente || "Detalhamento"}.pdf`);
-      triggerBlobDownload(blob, filename);
-      emit("pdfProgress", { state: "ready", done: selecionadas.length, total: selecionadas.length, filename, driveOk: false });
-      emit("toast", { msg: `PDF baixado (${selecionadas.length} prancha(s)).`, type: "ok" });
+      emit("pdfProgress", { state: "close" });
+      await openPdfPreviewModal({ blob, filename, title: "Prévia — Detalhamento" });
     } catch (err) {
       emit("pdfProgress", { state: "error", msg: err.message });
     }
@@ -606,26 +756,16 @@ export async function exportarPdfComProgresso(buildOfflinePrintCb) {
         emit("pdfProgress", { state: "running", done: st.done, total: st.total });
       } else if (st.status === "ready") {
         const dlUrl = `/api/exportar-pdf-download?job=${encodeURIComponent(jobId)}`;
-        const a = document.createElement("a");
-        a.href = dlUrl;
-        a.download = st.filename || "Detalhamento.pdf";
-        a.click();
-        emit("pdfProgress", {
-          state: "ready",
-          done: st.total,
-          total: st.total,
-          filename: st.filename,
-          savedPath: st.savedPath,
-          driveOk: Boolean(st.driveOk),
-          drivePath: st.drivePath || "",
-          driveErro: st.driveErro || "",
-          downloadUrl: dlUrl
-        });
-        emit("toast", {
-          msg: st.driveOk
-            ? `PDF salvo na pasta do projeto e no Drive (${st.total} prancha(s)).`
-            : `PDF exportado localmente (${st.total} prancha(s)).`,
-          type: st.driveOk ? "ok" : "warn"
+        emit("pdfProgress", { state: "close" });
+        await openPdfPreviewModal({
+          url: dlUrl,
+          filename: st.filename || "Detalhamento.pdf",
+          title: "Prévia — Detalhamento",
+          localInfo: {
+            localPath: st.savedPath || "",
+            driveOk: Boolean(st.driveOk),
+            drivePath: st.drivePath || ""
+          }
         });
         return;
       } else {
@@ -683,6 +823,9 @@ export async function gerarOrcamentoAPI(projeto, formato) {
     const blob = await resp.blob();
     const fallbackName = formato === "custos_pdf" ? "Custos_Interno.pdf" : `Orcamento.${formato}`;
     const fn = extractFilenameFromHeader(resp, fallbackName);
+    if (formato === "pdf" || formato === "custos_pdf") {
+      return { ok: true, cloudPreview: true, blob, filename: fn };
+    }
     triggerBlobDownload(blob, fn);
     return { ok: true, cloudDownload: true, filename: fn };
   }
@@ -707,6 +850,9 @@ export async function gerarContratoAPI(projeto, formato) {
     }
     const blob = await resp.blob();
     const fn = extractFilenameFromHeader(resp, `Contrato.${formato}`);
+    if (formato === "pdf") {
+      return { ok: true, cloudPreview: true, blob, filename: fn };
+    }
     triggerBlobDownload(blob, fn);
     return { ok: true, cloudDownload: true, filename: fn };
   }
@@ -738,6 +884,9 @@ export async function gerarApresentacaoAPI(projeto, formato) {
     }
     const blob = await resp.blob();
     const fn = extractFilenameFromHeader(resp, `Apresentacao.${formato}`);
+    if (formato === "pdf") {
+      return { ok: true, cloudPreview: true, blob, filename: fn };
+    }
     triggerBlobDownload(blob, fn);
     return { ok: true, cloudDownload: true, filename: fn };
   }

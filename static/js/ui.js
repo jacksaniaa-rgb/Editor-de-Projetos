@@ -697,6 +697,11 @@ export function handlePdfProgress(info) {
   const bDl = document.getElementById("btn-pdf-download");
   const bClose = document.getElementById("btn-pdf-close");
 
+  if (info.state === "close") {
+    backdrop?.classList.remove("open");
+    return;
+  }
+
   if (info.state === "start") {
     backdrop.classList.add("open");
     title.textContent = "Exportando PDF";

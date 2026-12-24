@@ -1488,8 +1488,13 @@ label.fld {
 .btn-date-auto { flex-shrink: 0; padding: 0 8px; height: 32px; font-size: 11px; font-weight: 600; }
 .btn-date-auto.is-active { background: #E9F6EE; border-color: #2E8B57; color: #1E6B40; }
 .paper-table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
-.paper-table td, .paper-table th { border: 1px solid #F0B818; padding: 5px 7px; vertical-align: middle; color: #111111; }
-.paper-table th { font-weight: 700; text-align: center; background: #FFFFFF; }
+.paper-table-attached { margin-top: 0 !important; margin-bottom: 0 !important; }
+.paper-table-attached + .paper-table-attached td,
+.paper-table-attached + .paper-table-attached th { border-top: 0; }
+.paper-table td, .paper-table th { border: 1px solid #F0B818; padding: 5px 7px; vertical-align: middle; color: #111111; font-size: 10.5px; line-height: 1.35; }
+.paper-table th { font-weight: 700; text-align: center; background: #F9F8F4; font-size: 11px; }
+.paper-tint { background: #F9F8F4 !important; }
+.paper-obs-box { border: 1px solid #F0B818; padding: 7px 8px; margin-top: 8px; font-size: 10.5px; line-height: 1.38; color: #111111; }
 .paper-num { text-align: right; white-space: nowrap; }
 .paper-center { text-align: center; }
 .paper-bold { font-weight: 700; }
@@ -3876,12 +3881,116 @@ button.emp-tag:hover { filter: brightness(0.96); }
   font-weight: 700;
   text-align: center;
   padding: 5px 8px !important;
-  font-size: 10.5px;
+  font-size: 11px;
+}
+.paper-fp-note {
+  font-size: 10.5px !important;
 }
 .paper-fp-lbl {
   text-align: right;
   font-weight: 700;
   color: #111111;
+}
+
+/* Modal de Prévia Real do PDF */
+.pdf-preview-modal {
+  width: min(96vw, 1180px);
+  max-width: 1180px;
+  height: 92vh;
+  max-height: 92vh;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pdf-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.pdf-preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.pdf-preview-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.pdf-preview-filename {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.05));
+  padding: 2px 8px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+.pdf-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pdf-preview-local-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.pdf-preview-body {
+  flex: 1;
+  min-height: 0;
+  background: #525659;
+  display: flex;
+}
+#pdfpv-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #525659;
+}
+.pdf-preview-mobile-hint {
+  display: none;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-card);
+  border-top: 1px solid var(--border);
+  padding: 7px 12px;
+  text-align: center;
+}
+@media (max-width: 720px) {
+  .pdf-preview-modal {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100vh;
+    max-height: 100vh;
+    border-radius: 0;
+  }
+  .pdf-preview-filename {
+    max-width: 180px;
+  }
+  .pdf-preview-mobile-hint {
+    display: block;
+  }
 }
 
 /* Impressão / PDF fallback offline */

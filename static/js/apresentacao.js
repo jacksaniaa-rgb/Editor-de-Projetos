@@ -5,6 +5,7 @@ import { FONT_CHOICES, SVG_NS, elSvg, escapeHtml, iconSvg, uid } from "./utils.j
 import {
   gerarApresentacaoAPI,
   listarRendersProjetoAPI,
+  openPdfPreviewModal,
   resolveImgUrl,
   resolveLogoProcessedUrl,
   resolveThumbUrl,
@@ -1026,9 +1027,20 @@ async function executarExportacaoApresentacao(formato) {
     return;
   }
   try {
+    if (formato === "pdf") {
+      emit("toast", { msg: "Gerando prévia do PDF...", type: "ok" });
+    }
     const res = await gerarApresentacaoAPI(state.projeto, formato);
     if (!res.ok) {
       emit("toast", { msg: res.error || "Falha ao gerar apresentação.", type: "err" });
+      return;
+    }
+    if (res.cloudPreview) {
+      await openPdfPreviewModal({
+        blob: res.blob,
+        filename: res.filename,
+        title: "Prévia — Apresentação"
+      });
       return;
     }
     if (res.cloudDownload) {
@@ -1037,6 +1049,15 @@ async function executarExportacaoApresentacao(formato) {
     }
     const arqs = res.arquivos || [];
     const first = arqs[0];
+    if (formato === "pdf" && first?.localPath) {
+      await openPdfPreviewModal({
+        url: `/api/download-arquivo?path=${encodeURIComponent(first.localPath)}`,
+        filename: first.filename || "Apresentacao.pdf",
+        title: "Prévia — Apresentação",
+        localInfo: first
+      });
+      return;
+    }
     if (first?.localPath) {
       const a = document.createElement("a");
       a.href = `/api/download-arquivo?path=${encodeURIComponent(first.localPath)}`;

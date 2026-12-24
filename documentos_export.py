@@ -677,7 +677,7 @@ def gerar_banner_cabecalho_png(
         f_title = _load_pil_font(54, bold=True)
         draw.text((70, body_h // 2 - 30), str(emp.get("nomeFantasia")), font=f_title, fill=(255, 255, 255, 255))
 
-    info_size = 36
+    info_size = 33
     font_info = _load_pil_font(info_size, bold=True)
     if linhas:
         max_right_w = int(largura * 0.41)
@@ -696,8 +696,8 @@ def gerar_banner_cabecalho_png(
         for ln in linhas:
             bbox = draw.textbbox((0, 0), ln, font=font_info)
             tw = bbox[2] - bbox[0]
-            # Sombra leve para legibilidade sobre listras diagonais
-            draw.text((x_center - tw // 2 + 2, y_cur + 2), ln, font=font_info, fill=(45, 45, 45, 200))
+            # Sombra sutil para legibilidade sobre listras diagonais
+            draw.text((x_center - tw // 2 + 1, y_cur + 1), ln, font=font_info, fill=(45, 45, 45, 130))
             draw.text((x_center - tw // 2, y_cur), ln, font=font_info, fill=(255, 255, 255, 255))
             y_cur += line_h
 
@@ -1106,45 +1106,76 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
 
     doc = pymupdf.open()
     W, H = 595.28, 841.89  # A4 Portrait
-    ML, MR, MT, MB = 26.0, 26.0, 26.0, 30.0
+    ML, MR, MT, MB = 26.0, 26.0, 24.0, 26.0
+    footer_h = 18.0
+    usable_bottom = H - MB - footer_h
     CW = W - ML - MR
-    col1_w = CW * 0.76
+    col1_w = CW * 0.795
     col2_w = CW - col1_w
-    gold_rgb = (242 / 255.0, 188 / 255.0, 28 / 255.0)
+    gold_rgb = (240 / 255.0, 184 / 255.0, 24 / 255.0)
+    yellow_rgb = (1.0, 0.753, 0.0)
+    tint_bg = (249 / 255.0, 248 / 255.0, 244 / 255.0)
+    muted_rgb = (112 / 255.0, 114 / 255.0, 120 / 255.0)
     border_w = 0.85
+
+    # Tipografia padronizada em apenas 2 tamanhos no documento inteiro
+    fs_hdr = 10.0
+    lh_hdr = 13.0
+    fs_body = 9.5
+    lh_body = 13.0
+    pad_y = 6.0
+    pad_x = 7.0
 
     page = doc.new_page(width=W, height=H)
     y = MT
 
-    # Banner superior
+    def draw_row_borders(pg, ry, rh, cols_x, fill=None):
+        for i in range(len(cols_x) - 1):
+            r = pymupdf.Rect(cols_x[i], ry, cols_x[i + 1], ry + rh)
+            pg.draw_rect(r, color=gold_rgb, fill=fill, width=border_w)
+
+    def draw_table_header(pg, ty):
+        rh_hdr = 22.0
+        draw_row_borders(pg, ty, rh_hdr, [ML, ML + col1_w, ML + CW], fill=tint_bg)
+        vy_hdr = ty + (rh_hdr - lh_hdr) / 2.0
+        _draw_wrapped_lines(pg, ML + pad_x, vy_hdr, [[("Ambientes", f_bld)]], fs_hdr, lh_hdr, align="center", box_w=col1_w - pad_x * 2)
+        _draw_wrapped_lines(pg, ML + col1_w + pad_x, vy_hdr, [[("TOTAL", f_bld)]], fs_hdr, lh_hdr, align="center", box_w=col2_w - pad_x * 2)
+        return ty + rh_hdr
+
+    def start_continuation_page(repeat_table_header: bool = False):
+        nonlocal page, y
+        page = doc.new_page(width=W, height=H)
+        hdr_txt = f"Orçamento — {cliente}" if cliente else "Orçamento"
+        tw_l = pymupdf.TextWriter(page.rect)
+        tw_l.append((ML, MT + 11.5), hdr_txt, font=f_bld, fontsize=9.0)
+        tw_l.write_text(page, color=(0.15, 0.15, 0.15))
+        dw_r = f_reg.text_length(data_orc, fontsize=9.0)
+        tw_r = pymupdf.TextWriter(page.rect)
+        tw_r.append((ML + CW - dw_r, MT + 11.5), data_orc, font=f_reg, fontsize=9.0)
+        tw_r.write_text(page, color=muted_rgb)
+        page.draw_line((ML, MT + 17.5), (ML + CW, MT + 17.5), color=gold_rgb, width=1.0)
+        y = MT + 24.0
+        if repeat_table_header:
+            y = draw_table_header(page, y)
+
+    # Banner superior colado diretamente na tabela (sem fresta branca)
     banner_bytes = gerar_banner_cabecalho_png(projeto, config, project_dir, app_dir, prefixo_cnpj=False)
     bh = CW * (360.0 / 2100.0)
     page.insert_image(pymupdf.Rect(ML, y, ML + CW, y + bh), stream=banner_bytes)
-    y += bh + 4
-
-    def draw_row_borders(pg, ry, rh, cols_x):
-        for i in range(len(cols_x) - 1):
-            r = pymupdf.Rect(cols_x[i], ry, cols_x[i + 1], ry + rh)
-            pg.draw_rect(r, color=gold_rgb, width=border_w)
+    y += bh
 
     # Linha Data | CLIENTE
     row_h = 22.0
-    x_mid_hdr = ML + 175.0
+    x_mid_hdr = ML + 150.0
+    vy_top = y + (row_h - lh_hdr) / 2.0
     draw_row_borders(page, y, row_h, [ML, x_mid_hdr, ML + CW])
-    _draw_wrapped_lines(page, ML + 6, y + 5, [[(data_orc, f_bi)]], 10.5, 13, align="center", box_w=175 - 12)
-    _draw_wrapped_lines(page, x_mid_hdr + 8, y + 5, [[(f"CLIENTE: {cliente}", f_bi)]], 10.5, 13)
+    _draw_wrapped_lines(page, ML + pad_x, vy_top, [[(data_orc, f_bi)]], fs_hdr, lh_hdr, align="center", box_w=150.0 - pad_x * 2)
+    _draw_wrapped_lines(page, x_mid_hdr + pad_x, vy_top, [[(f"CLIENTE: {cliente}", f_bi)]], fs_hdr, lh_hdr)
     y += row_h
 
     # Cabeçalho Ambientes | TOTAL
-    draw_row_borders(page, y, row_h, [ML, ML + col1_w, ML + CW])
-    _draw_wrapped_lines(page, ML + 6, y + 5, [[("Ambientes", f_bld)]], 10.5, 13, align="center", box_w=col1_w - 12)
-    _draw_wrapped_lines(page, ML + col1_w + 6, y + 5, [[("TOTAL", f_bld)]], 10.5, 13, align="center", box_w=col2_w - 12)
-    y += row_h
+    y = draw_table_header(page, y)
 
-    fs_body = 9.5
-    lh_body = 13.0
-    pad_y = 6.0
-    pad_x = 6.0
     total_soma = 0.0
 
     for it in itens:
@@ -1153,73 +1184,64 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
         if body:
             tokens.extend(_tokenize_plain(body, f_reg))
         wrapped = _wrap_tokens(tokens, col1_w - pad_x * 2, fs_body)
-        rh = max(24.0, len(wrapped) * lh_body + pad_y * 2)
+        desc_h = len(wrapped) * lh_body
+        rh = max(25.0, desc_h + pad_y * 2)
 
-        if y + rh > H - MB:
-            page = doc.new_page(width=W, height=H)
-            y = MT
+        if y + rh > usable_bottom:
+            start_continuation_page(repeat_table_header=True)
 
         draw_row_borders(page, y, rh, [ML, ML + col1_w, ML + CW])
-        _draw_wrapped_lines(page, ML + pad_x, y + pad_y, wrapped, fs_body, lh_body)
+        ty_desc = y + (rh - desc_h) / 2.0
+        _draw_wrapped_lines(page, ML + pad_x, ty_desc, wrapped, fs_body, lh_body)
 
         val = float(it.get("valor") or 0.0)
         total_soma += val
         val_txt = formatar_brl(val)
-        vy = y + (rh - lh_body) / 2.0
-        _draw_wrapped_lines(page, ML + col1_w + pad_x, vy, [[(val_txt, f_reg)]], fs_body, lh_body, align="right", box_w=col2_w - pad_x * 2)
+        vy_val = y + (rh - lh_body) / 2.0
+        _draw_wrapped_lines(page, ML + col1_w + pad_x, vy_val, [[(val_txt, f_reg)]], fs_body, lh_body, align="right", box_w=col2_w - pad_x * 2)
         y += rh
 
-    # Linha TOTAL
+    # Linha TOTAL (alinhada à direita próxima ao valor, com fundo suave)
     tot_rh = 24.0
-    if y + tot_rh > H - MB:
-        page = doc.new_page(width=W, height=H)
-        y = MT
-    draw_row_borders(page, y, tot_rh, [ML, ML + col1_w, ML + CW])
-    _draw_wrapped_lines(page, ML + pad_x, y + 6, [[("TOTAL", f_bld)]], 10.5, 13)
-    _draw_wrapped_lines(page, ML + col1_w + pad_x, y + 6, [[(formatar_brl(total_soma), f_bld)]], 10.5, 13, align="right", box_w=col2_w - pad_x * 2)
-    y += tot_rh + 8
+    if y + tot_rh > usable_bottom:
+        start_continuation_page(repeat_table_header=False)
+    draw_row_borders(page, y, tot_rh, [ML, ML + col1_w, ML + CW], fill=tint_bg)
+    vy_tot = y + (tot_rh - lh_hdr) / 2.0
+    _draw_wrapped_lines(page, ML + pad_x, vy_tot, [[("TOTAL", f_bld)]], fs_hdr, lh_hdr, align="right", box_w=col1_w - pad_x * 2)
+    _draw_wrapped_lines(page, ML + col1_w + pad_x, vy_tot, [[(formatar_brl(total_soma), f_bld)]], fs_hdr, lh_hdr, align="right", box_w=col2_w - pad_x * 2)
+    y += tot_rh + 8.0
 
     # Bloco opcional: Formas de pagamentos (faixas amarelas #FFC000 fiéis ao modelo)
     fp_data = _calcular_formas_pagamento_orc(orc, total_soma)
     if fp_data:
-        yellow_rgb = (1.0, 0.753, 0.0)
-        gold_rgb = (0.941, 0.722, 0.094)
-        nota_lines = _wrap_tokens(_tokenize_plain(fp_data["nota"], f_bld), CW - 16, 9.2) if fp_data["nota"] else []
-        nota_h = max(20.0, len(nota_lines) * 12.2 + 8) if nota_lines else 0.0
-        est_h = 20.0 + len(fp_data["linhas"]) * 19.0 + nota_h + 10.0
-        if y + est_h > H - MB:
-            page = doc.new_page(width=W, height=H)
-            y = MT
+        nota_lines = _wrap_tokens(_tokenize_plain(fp_data["nota"], f_bld), CW - 16.0, fs_body) if fp_data["nota"] else []
+        nota_h = max(21.0, len(nota_lines) * lh_body + 8.0) if nota_lines else 0.0
+        t_h = 21.0
+        l_h = 20.0
+        est_h = t_h + len(fp_data["linhas"]) * l_h + nota_h
+        if y + est_h > usable_bottom:
+            start_continuation_page(repeat_table_header=False)
 
-        # Faixa título
-        t_h = 20.0
-        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + t_h), color=gold_rgb, fill=yellow_rgb, width=0.85)
-        _draw_wrapped_lines(page, ML + 6, y + 4.0, [[(fp_data["titulo"], f_bld)]], 10.0, 12.5, align="center", box_w=CW - 12)
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + t_h), color=gold_rgb, fill=yellow_rgb, width=border_w)
+        _draw_wrapped_lines(page, ML + pad_x, y + (t_h - lh_hdr) / 2.0, [[(fp_data["titulo"], f_bld)]], fs_hdr, lh_hdr, align="center", box_w=CW - pad_x * 2)
         y += t_h
 
         for ln in fp_data["linhas"]:
-            l_h = 19.0
             draw_row_borders(page, y, l_h, [ML, ML + col1_w, ML + CW])
-            _draw_wrapped_lines(page, ML + pad_x, y + 3.5, [[(ln["label"], f_bld)]], 9.8, 12.5, align="right", box_w=col1_w - pad_x * 2)
-            _draw_wrapped_lines(page, ML + col1_w + pad_x, y + 3.5, [[(formatar_brl(ln["valor"]), f_bld)]], 9.8, 12.5, align="right", box_w=col2_w - pad_x * 2)
+            vy_fp = y + (l_h - lh_body) / 2.0
+            _draw_wrapped_lines(page, ML + pad_x, vy_fp, [[(ln["label"], f_bld)]], fs_body, lh_body, align="right", box_w=col1_w - pad_x * 2)
+            _draw_wrapped_lines(page, ML + col1_w + pad_x, vy_fp, [[(formatar_brl(ln["valor"]), f_bld)]], fs_body, lh_body, align="right", box_w=col2_w - pad_x * 2)
             y += l_h
 
         if nota_lines:
-            page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + nota_h), color=gold_rgb, fill=yellow_rgb, width=0.85)
-            _draw_wrapped_lines(page, ML + 8, y + 4.0, nota_lines, 9.2, 12.2, align="center", box_w=CW - 16)
+            page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + nota_h), color=gold_rgb, fill=yellow_rgb, width=border_w)
+            _draw_wrapped_lines(page, ML + 8.0, y + (nota_h - len(nota_lines) * lh_body) / 2.0, nota_lines, fs_body, lh_body, align="center", box_w=CW - 16.0)
             y += nota_h
 
-        y += 10.0
+        y += 8.0
 
-    # Obs validade
-    if y + 36 > H - MB:
-        page = doc.new_page(width=W, height=H)
-        y = MT
-    _draw_wrapped_lines(page, ML, y, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], 9.5, 13)
-    y += 18
-    _draw_wrapped_lines(page, ML, y, [[("Obs:", f_bld)]], 9.5, 13)
-    y += 15
-
+    # Bloco de Observações em caixa dourada (mantido inteiro na mesma página sempre que couber)
+    obs_wrapped: list[list[list[tuple[str, pymupdf.Font]]]] = []
     for obs in obs_itens:
         if isinstance(obs, dict):
             if not obs.get("ativo", True):
@@ -1229,13 +1251,67 @@ def gerar_orcamento_pdf(projeto: dict[str, Any], config: dict[str, Any], project
             txt = str(obs).strip()
         if not txt:
             continue
-        lines_o = _wrap_tokens(_tokenize_plain(f" - {txt}", f_reg), CW - 4, 9.0)
-        oh = len(lines_o) * 12.2 + 2
-        if y + oh > H - MB:
-            page = doc.new_page(width=W, height=H)
-            y = MT
-        _draw_wrapped_lines(page, ML, y, lines_o, 9.0, 12.2)
-        y += oh
+        obs_wrapped.append(_wrap_tokens(_tokenize_plain(f"- {txt}", f_reg), CW - 16.0, fs_body))
+
+    obs_inner_h = 14.0 + (4.0 + 13.5 + 2.0 + sum(len(lns) * lh_body + 2.0 for lns in obs_wrapped) if obs_wrapped else 0.0)
+    obs_box_h = 8.0 + obs_inner_h + 8.0
+    max_cont_body = usable_bottom - (MT + 24.0)
+
+    if y + obs_box_h > usable_bottom and obs_box_h <= max_cont_body:
+        start_continuation_page(repeat_table_header=False)
+
+    if obs_box_h <= max_cont_body or y + obs_box_h <= usable_bottom:
+        page.draw_rect(pymupdf.Rect(ML, y, ML + CW, y + obs_box_h), color=gold_rgb, width=border_w)
+        oy = y + 8.0
+        _draw_wrapped_lines(page, ML + 8.0, oy, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], fs_body, lh_body)
+        oy += 14.0
+        if obs_wrapped:
+            oy += 4.0
+            _draw_wrapped_lines(page, ML + 8.0, oy, [[("Obs:", f_bld)]], fs_body, lh_body)
+            oy += 15.5
+            for lns in obs_wrapped:
+                _draw_wrapped_lines(page, ML + 8.0, oy, lns, fs_body, lh_body)
+                oy += len(lns) * lh_body + 2.0
+        y += obs_box_h
+    else:
+        # Caso raro de lista de observações maior que uma folha inteira
+        box_y0 = y
+        if y + 40.0 > usable_bottom:
+            start_continuation_page(repeat_table_header=False)
+            box_y0 = y
+        oy = y + 8.0
+        _draw_wrapped_lines(page, ML + 8.0, oy, [[(f"Obs: Orçamento válido por {validade} dias.", f_bi)]], fs_body, lh_body)
+        oy += 18.0
+        _draw_wrapped_lines(page, ML + 8.0, oy, [[("Obs:", f_bld)]], fs_body, lh_body)
+        oy += 15.5
+        for lns in obs_wrapped:
+            oh = len(lns) * lh_body + 2.0
+            if oy + oh + 8.0 > usable_bottom:
+                page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 4.0), color=gold_rgb, width=border_w)
+                start_continuation_page(repeat_table_header=False)
+                box_y0 = y
+                oy = y + 8.0
+            _draw_wrapped_lines(page, ML + 8.0, oy, lns, fs_body, lh_body)
+            oy += oh
+        page.draw_rect(pymupdf.Rect(ML, box_y0, ML + CW, oy + 8.0), color=gold_rgb, width=border_w)
+        y = oy + 8.0
+
+    # Rodapé discreto quando houver mais de 1 página
+    total_pages = len(doc)
+    if total_pages > 1:
+        for pi in range(total_pages):
+            pg = doc[pi]
+            fy = H - MB
+            pg.draw_line((ML, fy - 11.0), (ML + CW, fy - 11.0), color=(0.82, 0.82, 0.84), width=0.45)
+            foot_l = f"Orçamento — {cliente}" if cliente else "Orçamento"
+            tw_fl = pymupdf.TextWriter(pg.rect)
+            tw_fl.append((ML, fy - 1.0), foot_l, font=f_reg, fontsize=8.0)
+            tw_fl.write_text(pg, color=muted_rgb)
+            pg_lbl = f"Página {pi + 1} de {total_pages}"
+            pw_r = f_reg.text_length(pg_lbl, fontsize=8.0)
+            tw_fr = pymupdf.TextWriter(pg.rect)
+            tw_fr.append((ML + CW - pw_r, fy - 1.0), pg_lbl, font=f_reg, fontsize=8.0)
+            tw_fr.write_text(pg, color=muted_rgb)
 
     out = io.BytesIO()
     doc.save(out)
