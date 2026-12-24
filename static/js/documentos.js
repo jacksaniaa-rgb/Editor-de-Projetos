@@ -1903,8 +1903,7 @@ export function renderOrcamento() {
           <span class="pill-tag ${hasVal ? "pill-ok" : "pill-warn"}">${hasVal ? "Valor informado" : "Sem valor"}</span>
           ${it.aCotar ? `<span class="pill-tag pill-warn" title="Marcado para cotação de complemento">A cotar</span>` : ""}
           ${(it.valorManual !== undefined && it.valorManual !== null && String(it.valorManual).trim() !== "") ? `<span class="orc-manual-badge" title="Valor ajustado manualmente na Planilha de Custos">Manual</span>` : ""}
-          <input type="text" class="orc-it-titulo" spellcheck="true" lang="pt-BR" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 170px;min-width:140px;font-weight:600;">
-          <input type="number" step="0.01" min="0" class="orc-it-valor ${hasAc ? "orc-it-valor-calc" : ""}" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="Valor R$" ${hasAc ? 'readonly title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""} style="flex:0 0 120px;min-width:115px;text-align:right;">
+          <input type="text" class="orc-it-titulo" spellcheck="true" lang="pt-BR" data-idx="${idx}" value="${escapeHtml(it.titulo || it.ambiente || "")}" placeholder="Nome do ambiente (ex.: Sala, Cozinha...)" style="flex:1 1 200px;min-width:150px;font-weight:600;">
           <div class="doc-item-tools">
             <button type="button" class="btn-outline btn-xs orc-it-up" data-idx="${idx}" title="Mover para cima" ${idx === 0 ? "disabled" : ""}>${iconSvg("arrowUp")}</button>
             <button type="button" class="btn-outline btn-xs orc-it-dn" data-idx="${idx}" title="Mover para baixo" ${idx === orc.itens.length - 1 ? "disabled" : ""}>${iconSvg("arrowDown")}</button>
@@ -1912,7 +1911,17 @@ export function renderOrcamento() {
             <button type="button" class="btn-danger-outline btn-xs orc-it-del" data-idx="${idx}" title="Excluir item">${iconSvg("trash")}</button>
           </div>
         </div>
-        <textarea class="orc-it-desc" spellcheck="true" lang="pt-BR" data-idx="${idx}" placeholder="Descrição dos móveis, espessuras e acabamentos...">${escapeHtml(it.descricao || "")}</textarea>
+        <div class="orc-it-body-split">
+          <textarea class="orc-it-desc" spellcheck="true" lang="pt-BR" data-idx="${idx}" placeholder="Descrição dos móveis, espessuras e acabamentos...">${escapeHtml(it.descricao || "")}</textarea>
+          <div class="orc-it-valor-col ${hasAc ? "is-calc" : ""}" data-idx="${idx}" ${hasAc ? 'title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""}>
+            <span class="orc-it-valor-lbl">Valor (R$)</span>
+            <div class="orc-it-valor-wrap">
+              <span class="orc-it-valor-prefix">R$</span>
+              <input type="number" step="0.01" min="0" class="orc-it-valor ${hasAc ? "orc-it-valor-calc" : ""}" data-idx="${idx}" value="${it.valor === "" || it.valor === null || it.valor === undefined ? "" : escapeHtml(String(it.valor))}" placeholder="0,00" ${hasAc ? 'readonly title="Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo."' : ""}>
+            </div>
+            <span class="orc-it-valor-hint">${hasAc ? "Marcenaria + Acess." : (hasVal ? formatarBRL(parseNumBR(it.valor)) : "Sem valor")}</span>
+          </div>
+        </div>
         <div class="orc-quick-bar">
           <select class="orc-cor-sel" data-idx="${idx}" title="Trocar [cor] pela chapa de MDF">
             <option value="">Aplicar cor de MDF...</option>
@@ -2008,12 +2017,23 @@ export function renderOrcamento() {
       if (!it || !card) return;
       const res = recalcularValorItem(it);
       const valInp = card.querySelector(".orc-it-valor");
+      const valCol = card.querySelector(".orc-it-valor-col");
+      const valHint = card.querySelector(".orc-it-valor-hint");
+      const hasAcNow = res.totalAcessorios > 0;
       if (valInp) {
         valInp.value = (it.valor === "" || it.valor === null || it.valor === undefined) ? "" : String(it.valor);
-        const hasAcNow = res.totalAcessorios > 0;
         valInp.readOnly = hasAcNow;
         valInp.classList.toggle("orc-it-valor-calc", hasAcNow);
         valInp.title = hasAcNow ? "Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo." : "";
+      }
+      if (valCol) {
+        valCol.classList.toggle("is-calc", hasAcNow);
+        valCol.title = hasAcNow ? "Valor total embutido (Marcenaria + Acessórios). Clique para editar abaixo." : "";
+      }
+      if (valHint) {
+        valHint.textContent = hasAcNow
+          ? "Marcenaria + Acess."
+          : (res.valorFinal > 0 ? formatarBRL(res.valorFinal) : "Sem valor");
       }
       const pill = card.querySelector(".pill-tag");
       if (pill) {
@@ -2083,6 +2103,23 @@ export function renderOrcamento() {
         touchProjeto();
       });
     });
+    box.querySelectorAll(".orc-it-valor-col").forEach(col => {
+      col.addEventListener("click", (e) => {
+        if (e.target.closest(".orc-it-valor")) return;
+        const i = Number(col.dataset.idx);
+        const it = orc.itens[i];
+        if (it && calcAcessoriosItem(it).totalAcessorios > 0 && !expandedAcessoriosIds.has(it.id)) {
+          ensureAcessoriosObj(it);
+          expandedAcessoriosIds.clear();
+          expandedAcessoriosIds.add(it.id);
+          renderItensList();
+          const mdfInp = box.querySelector(`.orc-ac-mdf[data-idx="${i}"]`);
+          mdfInp?.focus();
+        } else {
+          col.querySelector(".orc-it-valor")?.focus();
+        }
+      });
+    });
     box.querySelectorAll(".orc-it-valor").forEach(el => {
       el.addEventListener("click", () => {
         const i = Number(el.dataset.idx);
@@ -2101,7 +2138,8 @@ export function renderOrcamento() {
         const it = orc.itens[i];
         const v = el.value === "" ? "" : parseFloat(el.value);
         it.valor = v;
-        if (calcAcessoriosItem(it).totalAcessorios === 0) {
+        const hasAcNow = calcAcessoriosItem(it).totalAcessorios > 0;
+        if (!hasAcNow) {
           it.valorMarcenaria = v;
         }
         const card = el.closest(".doc-item-card");
@@ -2110,6 +2148,11 @@ export function renderOrcamento() {
           const ok = parseNumBR(it.valor) > 0;
           pill.className = `pill-tag ${ok ? "pill-ok" : "pill-warn"}`;
           pill.textContent = ok ? "Valor informado" : "Sem valor";
+        }
+        const valHint = card?.querySelector(".orc-it-valor-hint");
+        if (valHint && !hasAcNow) {
+          const num = parseNumBR(it.valor);
+          valHint.textContent = num > 0 ? formatarBRL(num) : "Sem valor";
         }
         syncContratoTotalsFromOrcamento();
         updateTotalOrcUi();

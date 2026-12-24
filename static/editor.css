@@ -1868,6 +1868,69 @@ label.fld {
 }
 
 /* Calculadora Interna de Acessórios e Extras no Orçamento */
+.orc-it-body-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 205px;
+  gap: 10px;
+  align-items: stretch;
+}
+.orc-it-valor-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  min-width: 0;
+}
+.orc-it-valor-col.is-calc {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  cursor: pointer;
+}
+.orc-it-valor-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-align: right;
+}
+.orc-it-valor-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.orc-it-valor-prefix {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.orc-it-valor-col .orc-it-valor {
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+  font-size: 15px;
+  font-weight: 700;
+  padding: 6px 8px;
+}
+.orc-it-valor-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .orc-it-body-split {
+    grid-template-columns: 1fr;
+  }
+}
 .orc-it-valor-calc {
   background: var(--accent-soft) !important;
   border-color: var(--accent) !important;
