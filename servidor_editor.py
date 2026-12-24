@@ -1603,19 +1603,19 @@ class EditorHandler(BaseHTTPRequestHandler):
 
                 if formato == "custos_pdf":
                     pdf_b = docexp.gerar_custos_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Custos Interno", ".pdf", data_orc, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Custos Interno", ".pdf", data_orc, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "custos_pdf"
                     resultados.append(res)
 
                 if formato in ("pdf", "ambos"):
                     pdf_b = docexp.gerar_orcamento_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Orçamento", ".pdf", data_orc, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Orçamento", ".pdf", data_orc, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "pdf"
                     resultados.append(res)
 
                 if formato in ("xlsx", "ambos"):
                     xlsx_b = docexp.gerar_orcamento_xlsx(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(xlsx_b, cliente, "Orçamento", ".xlsx", data_orc, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(xlsx_b, cliente, "Orçamento", ".xlsx", data_orc, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "xlsx"
                     resultados.append(res)
 
@@ -1643,13 +1643,13 @@ class EditorHandler(BaseHTTPRequestHandler):
 
                 if formato in ("pdf", "ambos"):
                     pdf_b = docexp.gerar_contrato_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Contrato", ".pdf", data_con, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Contrato", ".pdf", data_con, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "pdf"
                     resultados.append(res)
 
                 if formato in ("docx", "ambos"):
                     docx_b = docexp.gerar_contrato_docx(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(docx_b, cliente, "Contrato", ".docx", data_con, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(docx_b, cliente, "Contrato", ".docx", data_con, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "docx"
                     resultados.append(res)
 
@@ -1675,13 +1675,13 @@ class EditorHandler(BaseHTTPRequestHandler):
 
                 if formato in ("pdf", "ambos"):
                     pdf_b = apexp.gerar_apresentacao_pdf(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Apresentação", ".pdf", None, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(pdf_b, cliente, "Apresentação", ".pdf", None, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "pdf"
                     resultados.append(res)
 
                 if formato in ("pptx", "ambos"):
                     pptx_b = apexp.gerar_apresentacao_pptx(projeto, cfg, str(proj_dir), str(APP_DIR))
-                    res = docexp.salvar_local_e_drive(pptx_b, cliente, "Apresentação", ".pptx", None, str(proj_dir), cfg)
+                    res = docexp.salvar_local_e_drive(pptx_b, cliente, "Apresentação", ".pptx", None, str(proj_dir), cfg, empresa=str(projeto.get("empresa") or ""))
                     res["formato"] = "pptx"
                     resultados.append(res)
 
@@ -1772,7 +1772,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                         final_name = fname
                         if pasta_proj and pasta_proj.exists():
                             res = docexp.salvar_local_e_drive(
-                                pdf_b, str(cliente_nome), "Detalhamento", ".pdf", None, str(pasta_proj), cfg
+                                pdf_b, str(cliente_nome), "Detalhamento", ".pdf", None, str(pasta_proj), cfg, empresa=str(projeto.get("empresa") or "")
                             )
                             saved_path = res.get("localPath", "")
                             drive_ok = bool(res.get("driveOk", False))

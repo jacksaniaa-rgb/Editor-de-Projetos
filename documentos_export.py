@@ -293,6 +293,42 @@ def limpar_nome_arquivo(nome: str) -> str:
     return s or "Cliente"
 
 
+def resolver_empresa_nome_arquivo(
+    projeto: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    empresa_override: str = "",
+) -> str:
+    raw = (
+        str(empresa_override or "").strip()
+        or str((projeto or {}).get("empresa") or "").strip()
+        or str(((config or {}).get("empresa") or {}).get("nomeFantasia") or "").strip()
+    )
+    if not raw:
+        return ""
+    curto = re.sub(r"\b(M[oó]veis)\s+Planejados?\b", r"\1", raw, flags=re.IGNORECASE).strip()
+    s = re.sub(r'[\\/:*?"<>|]+', "-", curto).strip()
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    return s
+
+
+def montar_base_nome_arquivo(
+    tipo_doc: str,
+    cliente: str,
+    data_str: str | None = None,
+    projeto: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    empresa_override: str = "",
+) -> tuple[str, str, str]:
+    data_norm = normalizar_data_ddmmyyyy(data_str)
+    data_arq = data_norm.replace("/", "-")
+    ano = data_norm.split("/")[-1] if "/" in data_norm else str(datetime.date.today().year)
+    cli = limpar_nome_arquivo(cliente)
+    emp = resolver_empresa_nome_arquivo(projeto, config, empresa_override)
+    prefixo = f"{tipo_doc} {emp} {ano}".strip() if emp else f"{tipo_doc} {ano}".strip()
+    base_nome = f"{prefixo} - {cli} - {data_arq}"
+    return base_nome, ano, cli
+
+
 def _caminho_unico(pasta: str, base_sem_ext: str, ext: str) -> str:
     ext = ext if ext.startswith(".") else f".{ext}"
     cand = os.path.join(pasta, f"{base_sem_ext}{ext}")
@@ -314,12 +350,11 @@ def salvar_local_e_drive(
     data_str: str | None,
     local_dir: str,
     config: dict[str, Any],
+    empresa: str = "",
 ) -> dict[str, Any]:
-    data_norm = normalizar_data_ddmmyyyy(data_str)
-    data_arq = data_norm.replace("/", "-")
-    ano = data_norm.split("/")[-1] if "/" in data_norm else str(datetime.date.today().year)
-    cliente_limpo = limpar_nome_arquivo(cliente)
-    base_nome = f"{cliente_limpo} - {tipo_doc} - {data_arq}"
+    base_nome, ano, cliente_limpo = montar_base_nome_arquivo(
+        tipo_doc, cliente, data_str, config=config, empresa_override=empresa
+    )
 
     os.makedirs(local_dir, exist_ok=True)
     local_path = _caminho_unico(local_dir, base_nome, ext)

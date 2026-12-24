@@ -702,6 +702,7 @@ export async function exportarPdfComProgresso(buildOfflinePrintCb) {
         headers: cloudAuthHeaders(),
         body: JSON.stringify({
           projeto: state.projeto,
+          config: state.config,
           idsSelecionadas: selecionadas.map(p => p.id)
         })
       });

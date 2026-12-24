@@ -211,64 +211,78 @@ class handler(BaseHTTPRequestHandler):
 
             if path == "/api/exportar-pdf":
                 projeto = body.get("projeto") or {}
+                cfg = _merge_config(body.get("config"))
                 ids_sel = body.get("idsSelecionadas")
                 pdf_bytes = cm.render_detalhamento_pdf_bytes(projeto, ids_sel, APP_DIR, "")
-                cli = _safe_filename(projeto.get("cliente") or "Cliente")
-                self._send_binary(pdf_bytes, "application/pdf", f"{cli} - Detalhamento - {hoje_tag}.pdf")
+                fn_base = docex.montar_base_nome_arquivo(
+                    "Detalhamento", projeto.get("cliente") or "Cliente", None, projeto=projeto, config=cfg
+                )[0]
+                self._send_binary(pdf_bytes, "application/pdf", f"{fn_base}.pdf")
                 return
 
             if path == "/api/gerar-orcamento":
                 projeto = body.get("projeto") or {}
                 cfg = _merge_config(body.get("config"))
                 formato = str(body.get("formato") or "pdf").lower().strip()
-                cli = _safe_filename((projeto.get("orcamento") or {}).get("cliente") or projeto.get("cliente") or "Cliente")
+                orc = projeto.get("orcamento") or {}
+                cli_raw = orc.get("cliente") or projeto.get("cliente") or "Cliente"
+                data_orc = orc.get("data") or None
                 if formato == "xlsx":
                     raw = docex.gerar_orcamento_xlsx(projeto, cfg, "", APP_DIR)
+                    fn_base = docex.montar_base_nome_arquivo("Orçamento", cli_raw, data_orc, projeto=projeto, config=cfg)[0]
                     self._send_binary(
                         raw,
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        f"{cli} - Orçamento - {hoje_tag}.xlsx",
+                        f"{fn_base}.xlsx",
                     )
                 elif formato == "custos_pdf":
                     raw = docex.gerar_custos_pdf(projeto, cfg, "", APP_DIR)
-                    self._send_binary(raw, "application/pdf", f"{cli} - Custos Interno - {hoje_tag}.pdf")
+                    fn_base = docex.montar_base_nome_arquivo("Custos Interno", cli_raw, data_orc, projeto=projeto, config=cfg)[0]
+                    self._send_binary(raw, "application/pdf", f"{fn_base}.pdf")
                 else:
                     raw = docex.gerar_orcamento_pdf(projeto, cfg, "", APP_DIR)
-                    self._send_binary(raw, "application/pdf", f"{cli} - Orçamento - {hoje_tag}.pdf")
+                    fn_base = docex.montar_base_nome_arquivo("Orçamento", cli_raw, data_orc, projeto=projeto, config=cfg)[0]
+                    self._send_binary(raw, "application/pdf", f"{fn_base}.pdf")
                 return
 
             if path == "/api/gerar-contrato":
                 projeto = body.get("projeto") or {}
                 cfg = _merge_config(body.get("config"))
                 formato = str(body.get("formato") or "pdf").lower().strip()
-                cli = _safe_filename((projeto.get("contrato") or {}).get("nome") or projeto.get("cliente") or "Cliente")
+                con = projeto.get("contrato") or {}
+                cli_raw = con.get("nome") or projeto.get("cliente") or "Cliente"
+                data_con = con.get("dataFechamento") or None
                 if formato == "docx":
                     raw = docex.gerar_contrato_docx(projeto, cfg, "", APP_DIR)
+                    fn_base = docex.montar_base_nome_arquivo("Contrato", cli_raw, data_con, projeto=projeto, config=cfg)[0]
                     self._send_binary(
                         raw,
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        f"{cli} - Contrato - {hoje_tag}.docx",
+                        f"{fn_base}.docx",
                     )
                 else:
                     raw = docex.gerar_contrato_pdf(projeto, cfg, "", APP_DIR)
-                    self._send_binary(raw, "application/pdf", f"{cli} - Contrato - {hoje_tag}.pdf")
+                    fn_base = docex.montar_base_nome_arquivo("Contrato", cli_raw, data_con, projeto=projeto, config=cfg)[0]
+                    self._send_binary(raw, "application/pdf", f"{fn_base}.pdf")
                 return
 
             if path == "/api/exportar-apresentacao":
                 projeto = body.get("projeto") or {}
                 cfg = _merge_config(body.get("config"))
                 formato = str(body.get("formato") or "pdf").lower().strip()
-                cli = _safe_filename((projeto.get("apresentacao") or {}).get("cliente") or projeto.get("cliente") or "Cliente")
+                cli_raw = (projeto.get("apresentacao") or {}).get("cliente") or projeto.get("cliente") or "Cliente"
                 if formato == "pptx":
                     raw = apexp.gerar_apresentacao_pptx(projeto, cfg, "", APP_DIR)
+                    fn_base = docex.montar_base_nome_arquivo("Apresentação", cli_raw, None, projeto=projeto, config=cfg)[0]
                     self._send_binary(
                         raw,
                         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                        f"{cli} - Apresentação - {hoje_tag}.pptx",
+                        f"{fn_base}.pptx",
                     )
                 else:
                     raw = apexp.gerar_apresentacao_pdf(projeto, cfg, "", APP_DIR)
-                    self._send_binary(raw, "application/pdf", f"{cli} - Apresentação - {hoje_tag}.pdf")
+                    fn_base = docex.montar_base_nome_arquivo("Apresentação", cli_raw, None, projeto=projeto, config=cfg)[0]
+                    self._send_binary(raw, "application/pdf", f"{fn_base}.pdf")
                 return
 
             if path == "/api/orcamento-ia":
