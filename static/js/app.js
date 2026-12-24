@@ -467,6 +467,11 @@ async function init() {
   await initDocumentos();
   refreshGestaoBadges();
 
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlAba = urlParams.get("aba") || "";
+  const sessAba = (() => { try { return sessionStorage.getItem("ed_active_tab") || ""; } catch { return ""; } })();
+  const savedTab = urlAba || sessAba;
+
   if (loadRes === "home") {
     state.undoStack = [];
     state.redoStack = [];
@@ -474,7 +479,10 @@ async function init() {
     setDirty(false);
     atualizarTituloPagina();
     updateHeaderAndStatusBar();
-    setActiveTab("clientes");
+    const homeTab = (savedTab === "atividades" || savedTab === "comissoes" || savedTab === "clientes")
+      ? savedTab
+      : "clientes";
+    setActiveTab(homeTab);
     return;
   }
 
@@ -504,7 +512,12 @@ async function init() {
   renderAll();
   fitZoom();
   if (state.activeTab === "clientes") {
-    setActiveTab(state.projeto.pranchas?.length && !state.projeto.apresentacao ? "detalhamento" : "apresentacao");
+    const validProjTabs = new Set(["orcamento", "contrato", "apresentacao", "detalhamento", "atividades", "comissoes", "clientes"]);
+    const temProjUrl = urlParams.has("projetoId") || urlParams.has("projeto");
+    const destino = (validProjTabs.has(savedTab) && !(temProjUrl && savedTab === "clientes"))
+      ? savedTab
+      : (state.projeto.pranchas?.length && !state.projeto.apresentacao ? "detalhamento" : "apresentacao");
+    setActiveTab(destino);
   }
 }
 

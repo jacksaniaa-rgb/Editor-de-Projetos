@@ -720,7 +720,41 @@ function calcTotalItensOrcamento() {
 // =============================================================================
 
 const expandedAcessoriosIds = new Set();
-let orcSubView = "cliente"; // 'cliente' | 'custos'
+let orcSubView = (() => {
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const s = sp.get("sub");
+    if (s === "custos" || s === "cliente") return s;
+    const ss = sessionStorage.getItem("ed_orc_subview");
+    if ((sp.get("aba") === "orcamento" || sessionStorage.getItem("ed_active_tab") === "orcamento") && (ss === "custos" || ss === "cliente")) {
+      return ss;
+    }
+  } catch { /* ignore */ }
+  return "cliente";
+})(); // 'cliente' | 'custos'
+
+function syncTabUrl(tab, sub = "") {
+  try {
+    const url = new URL(window.location.href);
+    const hasProj = url.searchParams.has("projetoId") || url.searchParams.has("projeto");
+    if (tab && (tab !== "clientes" || hasProj)) {
+      url.searchParams.set("aba", tab);
+    } else {
+      url.searchParams.delete("aba");
+    }
+    if (tab === "orcamento" && sub === "custos") {
+      url.searchParams.set("sub", "custos");
+    } else {
+      url.searchParams.delete("sub");
+    }
+    const qs = url.searchParams.toString();
+    window.history.replaceState(null, "", url.pathname + (qs ? `?${qs}` : ""));
+  } catch { /* ignore */ }
+  try {
+    if (tab) sessionStorage.setItem("ed_active_tab", tab);
+    sessionStorage.setItem("ed_orc_subview", tab === "orcamento" ? (sub || "cliente") : "cliente");
+  } catch { /* ignore */ }
+}
 let orcShowPreview = (() => {
   try { return localStorage.getItem("ed_orc_show_preview") === "1"; } catch { return false; }
 })();
@@ -3054,6 +3088,7 @@ function wireOrcModeAndHistButtons(root) {
       const next = btn.dataset.orcView === "custos" ? "custos" : "cliente";
       if (next !== orcSubView) {
         orcSubView = next;
+        syncTabUrl("orcamento", orcSubView);
         renderOrcamento();
       }
     });
@@ -3562,6 +3597,7 @@ function renderPlanilhaCustos(root, orc, heroHtml, modeBarHtml) {
   });
   root.querySelector("#orc-btn-ia")?.addEventListener("click", () => {
     orcSubView = "cliente";
+    syncTabUrl("orcamento", "cliente");
     renderOrcamento();
     document.getElementById("orc-btn-ia")?.click();
   });
@@ -5609,6 +5645,7 @@ export function setActiveTab(tab) {
     targetTab = "clientes";
   }
   state.activeTab = targetTab;
+  syncTabUrl(state.activeTab, state.activeTab === "orcamento" ? orcSubView : "");
   const shell = document.querySelector(".app-shell");
   const detView = document.getElementById("detalhamento-view");
   const vCli = document.getElementById("view-clientes");
